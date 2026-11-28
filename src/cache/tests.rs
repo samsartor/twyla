@@ -145,10 +145,10 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 #[test]
 fn put_files_a_read_only_object_once() {
     let dir = tempfile::tempdir().unwrap();
-    let store = ObjectStore::new(dir.path().join(".twyla/cache"));
+    let store = Cache::new(dir.path().join(".twyla/cache"));
     let sha = digest(b"body");
     let path = store.put(b"body", &sha).unwrap();
-    assert_eq!(path, store.path(&sha));
+    assert_eq!(path, store.object_path(&sha));
     assert_eq!(std::fs::read(&path).unwrap(), b"body");
     assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
     // Content-addressed: putting it again is a no-op, not a rewrite.
@@ -167,7 +167,7 @@ fn put_files_a_read_only_object_once() {
 fn absorb_moves_outputs_into_the_store() {
     use crate::asset::{Companion, CompanionKind};
     let dir = tempfile::tempdir().unwrap();
-    let store = ObjectStore::new(dir.path().join("cache"));
+    let store = Cache::new(dir.path().join("cache"));
     let mut built = Built {
         emit: Emit::Bytes(Bytes::new(b"main".to_vec())),
         sha256: digest(b"main"),
@@ -185,10 +185,13 @@ fn absorb_moves_outputs_into_the_store() {
         preload: Vec::new(),
     };
     store.absorb(&mut built);
-    assert_eq!(built.emit, Emit::Object(store.path(&digest(b"main"))));
+    assert_eq!(
+        built.emit,
+        Emit::Object(store.object_path(&digest(b"main")))
+    );
     assert_eq!(
         built.companions[0].emit,
-        Emit::Object(store.path(&digest(b"chunk")))
+        Emit::Object(store.object_path(&digest(b"chunk")))
     );
     assert_eq!(built.emit.read().unwrap().as_slice(), b"main");
 }
@@ -199,7 +202,7 @@ fn absorb_keeps_bytes_when_the_store_is_unwritable() {
     let dir = tempfile::tempdir().unwrap();
     // A file where the cache dir should be.
     std::fs::write(dir.path().join("cache"), "").unwrap();
-    let store = ObjectStore::new(dir.path().join("cache"));
+    let store = Cache::new(dir.path().join("cache"));
     let mut emit = Emit::Bytes(Bytes::new(b"x".to_vec()));
     store.absorb_emit(&mut emit, &digest(b"x"));
     assert!(matches!(emit, Emit::Bytes(_)));
@@ -225,7 +228,7 @@ fn resolved_assets_hold_no_bytes() {
     let Emit::Object(path) = &asset.built.emit else {
         panic!("expected a stored object, got {:?}", asset.built.emit);
     };
-    assert!(path.starts_with(ctx.cache_dir()));
+    assert!(path.starts_with(&ctx.cache_dir));
     assert_eq!(
         crate::ledger::sha256(&std::fs::read(path).unwrap()),
         asset.built.sha256
@@ -263,26 +266,31 @@ fn build_links_objects_and_rebuilds_over_them() {
         })
         .unwrap()
     };
-    let store = ObjectStore::new(ctx.cache_dir());
+    let store = Cache::new(ctx.cache_dir.clone());
 
     build();
     let css = std::fs::read(out.join("main.css")).unwrap();
-    let object = store.path(&digest(&css));
+    let object = store.object_path(&digest(&css));
     let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
     assert_eq!(ino(&out.join("main.css")), ino(&object), "hard-linked");
     // Rebuilding unchanged is a no-op for the link.
     build();
     assert_eq!(ino(&out.join("main.css")), ino(&object));
 
-    // A changed stylesheet replaces the output; the old object is untouched.
+    // A changed stylesheet replaces the output (by rename: writing through
+    // the link would have changed the old object before it went), and the
+    // superseded entry's object is cleaned up.
+    let witness = root.join("witness");
+    std::fs::hard_link(&object, &witness).unwrap();
     std::fs::write(root.join("content/main.scss"), "a { b: d }").unwrap();
     build();
     let css2 = std::fs::read(out.join("main.css")).unwrap();
     assert_ne!(css2, css);
-    assert_eq!(std::fs::read(&object).unwrap(), css);
+    assert!(!object.exists());
+    assert_eq!(std::fs::read(&witness).unwrap(), css);
     assert_eq!(
         ino(&out.join("main.css")),
-        ino(&store.path(&digest(&css2)))
+        ino(&store.object_path(&digest(&css2)))
     );
     // No temporaries left in the output dir.
     let litter: Vec<_> = std::fs::read_dir(&out)
@@ -291,4 +299,208 @@ fn build_links_objects_and_rebuilds_over_them() {
         .filter(|name| name.starts_with(".tmp-"))
         .collect();
     assert!(litter.is_empty(), "{litter:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Persistent entries
+// ---------------------------------------------------------------------------
+
+mod restart {
+    use std::time::Duration;
+
+    use super::Cache;
+
+    use typst::diag::SourceDiagnostic;
+
+    use crate::project::TwylaContext;
+    use crate::render::RenderWorld;
+    use crate::resolver::Resolver;
+
+    /// A project with one sass asset, plus `extra` files.
+    fn project(main: &str, extra: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("content")).unwrap();
+        std::fs::write(dir.path().join("content/main.typ"), main).unwrap();
+        for (rel, contents) in extra {
+            std::fs::write(dir.path().join(rel), contents).unwrap();
+        }
+        let ctx = TwylaContext::new(dir.path(), None).unwrap();
+        (ctx, dir)
+    }
+
+    const SASS: &str = "#context asset.sass(\"main.scss\").url()";
+
+    /// One run of twyla: a fresh world and resolver over the same project
+    /// (and so the same on-disk cache). Returns the emitted assets, how many builds
+    /// ran, and the warnings.
+    fn run(ctx: &TwylaContext) -> (String, usize, Vec<SourceDiagnostic>) {
+        let world = RenderWorld::new(ctx).unwrap();
+        let main = super::project("content/main.typ");
+        let mut resolver = Resolver::new(ctx);
+        let warned = crate::compile::compile_bundle(
+            ctx,
+            &world,
+            &[main],
+            &mut resolver,
+            &crate::progress::hidden(),
+        );
+        let bundle = warned.output.expect("compile failed");
+        let assets = bundle
+            .assets
+            .iter()
+            .map(|(path, asset)| format!("{path} {}", hex::encode(asset.built.sha256)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (assets, resolver.stats.builds, warned.warnings.to_vec())
+    }
+
+    /// Every entry file, for tampering with.
+    fn entries(ctx: &TwylaContext) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let Ok(shards) = std::fs::read_dir(ctx.cache_dir.join("entries")) else {
+            return out;
+        };
+        for shard in shards {
+            for entry in std::fs::read_dir(shard.unwrap().path()).unwrap() {
+                out.push(entry.unwrap().path());
+            }
+        }
+        out
+    }
+
+    fn edit_entry(ctx: &TwylaContext, edit: impl Fn(&mut serde_json::Value)) {
+        let [path] = entries(ctx).try_into().unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut json);
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_restart_reuses_valid_entries() {
+        let (ctx, _dir) = project(SASS, &[("content/main.scss", "a { b: c }")]);
+        let (first, builds, _) = run(&ctx);
+        assert_eq!(builds, 1);
+        assert_eq!(entries(&ctx).len(), 1);
+        let (second, builds, _) = run(&ctx);
+        assert_eq!(builds, 0, "loaded from the cache");
+        assert_eq!(second, first);
+    }
+
+    /// An edit made while no twyla was running is caught by revalidation.
+    #[test]
+    fn an_edit_between_runs_rebuilds() {
+        let (ctx, dir) = project(SASS, &[("content/main.scss", "a { b: c }")]);
+        let (first, ..) = run(&ctx);
+        std::thread::sleep(Duration::from_millis(10));
+        std::fs::write(dir.path().join("content/main.scss"), "a { b: d }").unwrap();
+        let (second, builds, _) = run(&ctx);
+        assert_eq!(builds, 1);
+        assert_ne!(second, first);
+        // ... and the rebuilt entry is reused in turn.
+        assert_eq!(run(&ctx).1, 0);
+    }
+
+    /// Anything off about an entry makes it a miss, never an error.
+    #[test]
+    fn a_bad_entry_is_a_miss() {
+        type Tamper = fn(&TwylaContext);
+        let cases: [(&str, Tamper); 5] = [
+            ("format", |ctx| {
+                edit_entry(ctx, |json| json["format"] = 999.into());
+            }),
+            ("twyla version", |ctx| {
+                edit_entry(ctx, |json| json["twyla"] = "0.0.0-other".into());
+            }),
+            // Another spec stored under this key: a hash collision.
+            ("spec", |ctx| {
+                edit_entry(ctx, |json| json["spec"]["minify"] = "tampered".into());
+            }),
+            ("garbage", |ctx| {
+                let [path] = entries(ctx).try_into().unwrap();
+                std::fs::write(path, "{ not json").unwrap();
+            }),
+            ("missing object", |ctx| {
+                let objects = ctx.cache_dir.join("objects");
+                std::fs::remove_dir_all(objects).unwrap();
+            }),
+        ];
+        for (name, tamper) in cases {
+            let (ctx, _dir) = project(SASS, &[("content/main.scss", "a { b: c }")]);
+            let (first, ..) = run(&ctx);
+            tamper(&ctx);
+            let (second, builds, _) = run(&ctx);
+            assert_eq!(builds, 1, "{name}: rebuilt");
+            assert_eq!(second, first, "{name}");
+            assert_eq!(run(&ctx).1, 0, "{name}: the entry was rewritten");
+        }
+    }
+
+    /// Inline `asset.typst` content gets an entry, but no later run trusts
+    /// it, and each successful run sweeps away the ones it doesn't hold.
+    #[test]
+    fn inline_content_is_never_loaded() {
+        let (ctx, _dir) = project("#context asset.typst([hi], format: \"svg\").url()", &[]);
+        assert_eq!(run(&ctx).1, 1);
+        assert_eq!(entries(&ctx).len(), 1);
+        // Pretend an earlier process left one under another placeholder
+        // hash, with an object nothing else uses.
+        let unstable = ctx.cache_dir.join("entries/unstable");
+        let [mine] = entries(&ctx).try_into().unwrap();
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&mine).unwrap()).unwrap();
+        let orphan = super::digest(b"orphan");
+        Cache::new(ctx.cache_dir.clone())
+            .put(b"orphan", &orphan)
+            .unwrap();
+        json["built"]["sha256"] = hex::encode(orphan).into();
+        std::fs::write(unstable.join("0000.json"), json.to_string()).unwrap();
+
+        assert_eq!(run(&ctx).1, 1);
+        assert_eq!(entries(&ctx).len(), 1, "the stale entry was swept");
+        let store = Cache::new(ctx.cache_dir.clone());
+        assert!(!store.object_path(&orphan).exists(), "with its object");
+        let [kept] = entries(&ctx).try_into().unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
+        let sha = super::parse_sha(json["built"]["sha256"].as_str().unwrap()).unwrap();
+        assert!(store.object_path(&sha).exists(), "the live object stays");
+    }
+
+    /// A cached build's warnings come back as text, saying where from.
+    #[test]
+    fn warnings_survive_a_restart() {
+        let (ctx, _dir) = project(
+            "#context asset.svg(\"bad.svg\").url()",
+            &[("content/bad.svg", "<svg><open></svg>")],
+        );
+        let (_, builds, warnings) = run(&ctx);
+        assert_eq!(builds, 1);
+        let original = warnings
+            .iter()
+            .find(|w| w.message.contains("svg"))
+            .expect("the build warns")
+            .message
+            .clone();
+        let (_, builds, warnings) = run(&ctx);
+        assert_eq!(builds, 0);
+        let replayed: Vec<_> = warnings.iter().map(|w| w.message.as_str()).collect();
+        assert!(
+            replayed.iter().any(|w| w.contains("svg /content/bad.svg")
+                && w.contains("had a warning the last time it was built")
+                && w.contains(original.as_str())),
+            "{replayed:?}"
+        );
+    }
+
+    /// A failed build leaves no entry, so the next run tries again.
+    #[test]
+    fn failures_are_not_stored() {
+        let (ctx, dir) = project(SASS, &[("content/main.scss", "a { b: ")]);
+        let world = RenderWorld::new(&ctx).unwrap();
+        assert!(world.compile_bundle(&mut Resolver::new(&ctx)).is_err());
+        assert!(entries(&ctx).is_empty());
+        std::fs::write(dir.path().join("content/main.scss"), "a { b: c }").unwrap();
+        assert_eq!(run(&ctx).1, 1);
+    }
 }
