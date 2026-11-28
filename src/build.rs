@@ -10,6 +10,11 @@
 //! object the twyla manifest enumerates and the dev server serves from — so
 //! the build can't disagree with them about what ships.
 //!
+//! Processed assets are hard-linked from the [object store](crate::cache)
+//! when the output dir shares its filesystem (copied otherwise), so they're
+//! read-only. Every output replaces its file by renaming a fresh one over
+//! it, never by writing in place, which would write through such a link.
+//!
 //! With `TWYLA_TIMING=<path>` set, the build (compile and writing files) is
 //! recorded with [`typst_timing`] and written to `<path>` as a Chrome trace
 //! (open it in Perfetto or `chrome://tracing`), like `typst compile

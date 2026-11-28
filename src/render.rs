@@ -131,16 +131,28 @@ pub enum Emit {
 }
 
 impl Emit {
-    /// Write this output to `dest` — `fs::write` for in-memory bytes, a
-    /// stream `fs::copy` for the path-backed variants.
+    /// Write this output to `dest`, replacing whatever is there (see
+    /// [`replace_file`]). A stored object is hard-linked into place when the
+    /// output dir is on the cache's filesystem — no copy at all — and
+    /// copied otherwise; in-memory bytes are written; a verbatim project
+    /// file is copied.
     pub(crate) fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
-            Emit::Bytes(bytes) => fs::write(dest, bytes),
-            // Not `fs::copy`, which would copy the object's read-only mode.
+            Emit::Bytes(bytes) => replace_file(dest, |tmp| fs::write(tmp, bytes)),
             Emit::Object(src) => {
-                io::copy(&mut fs::File::open(src)?, &mut fs::File::create(dest)?).map(drop)
+                if same_file(src, dest) {
+                    return Ok(());
+                }
+                replace_file(dest, |tmp| {
+                    fs::hard_link(src, tmp).or_else(|_| {
+                        // Another filesystem (or one without hard links).
+                        // Not `fs::copy`, which would copy the object's
+                        // read-only mode.
+                        io::copy(&mut fs::File::open(src)?, &mut fs::File::create(tmp)?).map(drop)
+                    })
+                })
             }
-            Emit::Copy(src) => fs::copy(src, dest).map(drop),
+            Emit::Copy(src) => replace_file(dest, |tmp| fs::copy(src, tmp).map(drop)),
         }
     }
 
@@ -195,16 +207,48 @@ impl Output {
         }
     }
 
-    /// Write this output to `dest`: page HTML and transformed asset bytes go
-    /// through `fs::write`; path-backed assets and static files stream-copy.
+    /// Write this output to `dest`, replacing whatever is there: page HTML
+    /// is written, assets are linked from the cache (see [`Emit::write_to`]),
+    /// static files are copied.
     pub fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
-            Output::Doc(d) => fs::write(dest, &d.html),
+            Output::Doc(d) => replace_file(dest, |tmp| fs::write(tmp, &d.html)),
             Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
             Output::Companion { emit, .. } => emit.write_to(dest),
-            Output::Static(_, src) => fs::copy(src, dest).map(drop),
+            Output::Static(_, src) => replace_file(dest, |tmp| fs::copy(src, tmp).map(drop)),
         }
     }
+}
+
+/// Replace `dest` without ever opening the existing file for writing: `fill`
+/// creates a temporary file next to it, which is then renamed over `dest`.
+/// Writing in place would be wrong whenever `dest` is a hard link to a cache
+/// object (an asset the last build linked there): it would fail on the
+/// object's read-only mode, or — if someone made it writable — corrupt the
+/// cache.
+fn replace_file(dest: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let dir = dest.parent().unwrap_or(Path::new("."));
+    let tmp = crate::cache::temp_path(dir);
+    let result = fill(&tmp).and_then(|()| fs::rename(&tmp, dest));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Whether `a` and `b` are the same file (`b` is already a hard link to `a`).
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
 }
 
 impl IdHashItem for Output {

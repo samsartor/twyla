@@ -124,7 +124,7 @@ impl ObjectStore {
 }
 
 /// A fresh temporary name in `dir`, unique across threads and processes.
-fn temp_path(dir: &Path) -> PathBuf {
+pub(crate) fn temp_path(dir: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     dir.join(format!(".tmp-{}-{n}", std::process::id()))

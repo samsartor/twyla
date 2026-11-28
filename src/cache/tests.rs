@@ -231,3 +231,64 @@ fn resolved_assets_hold_no_bytes() {
         asset.built.sha256
     );
 }
+
+// ---------------------------------------------------------------------------
+// Linking into the output dir
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn build_links_objects_and_rebuilds_over_them() {
+    use std::os::unix::fs::MetadataExt;
+
+    use crate::build::{Build, run};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("content")).unwrap();
+    // The page links the stylesheet at a fixed path, so both builds write
+    // the same output file.
+    std::fs::write(
+        root.join("content/main.typ"),
+        "#context asset.sass(\"main.scss\", output: \"main.css\").url()",
+    )
+    .unwrap();
+    std::fs::write(root.join("content/main.scss"), "a { b: c }").unwrap();
+    let ctx = crate::project::TwylaContext::new(root, None).unwrap();
+    let out = root.join("public");
+    let build = || {
+        run(Build {
+            ctx: ctx.clone(),
+            output_dir: out.clone(),
+            progress: false,
+        })
+        .unwrap()
+    };
+    let store = ObjectStore::new(ctx.cache_dir());
+
+    build();
+    let css = std::fs::read(out.join("main.css")).unwrap();
+    let object = store.path(&digest(&css));
+    let ino = |p: &Path| std::fs::metadata(p).unwrap().ino();
+    assert_eq!(ino(&out.join("main.css")), ino(&object), "hard-linked");
+    // Rebuilding unchanged is a no-op for the link.
+    build();
+    assert_eq!(ino(&out.join("main.css")), ino(&object));
+
+    // A changed stylesheet replaces the output; the old object is untouched.
+    std::fs::write(root.join("content/main.scss"), "a { b: d }").unwrap();
+    build();
+    let css2 = std::fs::read(out.join("main.css")).unwrap();
+    assert_ne!(css2, css);
+    assert_eq!(std::fs::read(&object).unwrap(), css);
+    assert_eq!(
+        ino(&out.join("main.css")),
+        ino(&store.path(&digest(&css2)))
+    );
+    // No temporaries left in the output dir.
+    let litter: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with(".tmp-"))
+        .collect();
+    assert!(litter.is_empty(), "{litter:?}");
+}
