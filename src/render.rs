@@ -115,13 +115,18 @@ pub struct OutputDoc {
 /// output writing and HTTP serving, but the asset's fingerprint was hashed
 /// from an earlier read. A source replaced in between publishes new bytes
 /// under the old fingerprint (serve can hit this even after a successful
-/// build, while the next rebuild is pending). The planned content-addressed
-/// cache fixes it: builds stream into an immutable snapshot while hashing,
-/// and every consumer reads the snapshot. (`Bytes` residency in the warm
-/// resolver goes away with it too.)
+/// build, while the next rebuild is pending). Snapshotting `asset.file`
+/// sources into the [object store](crate::cache::ObjectStore) while hashing
+/// would fix it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Emit {
+    /// Output a build just produced, held in memory until the resolver files
+    /// it in the object store ([`ObjectStore::absorb`](crate::cache::ObjectStore::absorb)).
+    /// Only outlives that if the store can't be written.
     Bytes(Bytes),
+    /// An immutable, content-addressed file in the object store.
+    Object(PathBuf),
+    /// A project file emitted verbatim (`asset.file`), read from its source.
     Copy(PathBuf),
 }
 
@@ -131,18 +136,21 @@ impl Emit {
     pub(crate) fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
             Emit::Bytes(bytes) => fs::write(dest, bytes),
+            // Not `fs::copy`, which would copy the object's read-only mode.
+            Emit::Object(src) => {
+                io::copy(&mut fs::File::open(src)?, &mut fs::File::create(dest)?).map(drop)
+            }
             Emit::Copy(src) => fs::copy(src, dest).map(drop),
         }
     }
 
-    /// The output bytes — the in-memory buffer, or a fresh read of the
-    /// path-backed source. Backs `asset.*().read()`; once a content-addressed
-    /// cache lands this reads the cache file uniformly. Not held in RAM for the
-    /// `Copy` case, so reading a large asset is pay-as-you-go.
+    /// The output bytes — the in-memory buffer, or a fresh read of the file.
+    /// Backs `asset.*().read()`. Not held in RAM for the path-backed
+    /// variants, so reading a large asset is pay-as-you-go.
     pub(crate) fn read(&self) -> io::Result<Bytes> {
         match self {
             Emit::Bytes(bytes) => Ok(bytes.clone()),
-            Emit::Copy(src) => Ok(Bytes::new(fs::read(src)?)),
+            Emit::Object(src) | Emit::Copy(src) => Ok(Bytes::new(fs::read(src)?)),
         }
     }
 }

@@ -541,8 +541,9 @@ pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Built {
     /// How the bytes reach the output. The only way to get at them: use
-    /// [`Emit::read`] / [`Emit::write_to`], not the variants (a future
-    /// on-disk cache will back every asset with a file).
+    /// [`Emit::read`] / [`Emit::write_to`], not the variants. A build
+    /// returns [`Emit::Bytes`]; the resolver moves them into the
+    /// [object store](crate::cache::ObjectStore) right away.
     pub emit: Emit,
     /// SHA-256 of the *output* bytes (the fingerprint).
     pub sha256: [u8; 32],

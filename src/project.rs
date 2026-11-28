@@ -130,6 +130,11 @@ impl TwylaContext {
         self.root.join("static")
     }
 
+    /// `<root>/.twyla/cache/` — the on-disk asset cache ([`crate::cache`]).
+    pub fn cache_dir(&self) -> PathBuf {
+        self.root.join(".twyla").join("cache")
+    }
+
     /// Default output directory for `twyla build`. `<root>/public/`,
     /// matching zola so a coexisting workflow doesn't surprise anyone.
     /// `twyla build -o <dir>` overrides at the CLI layer; this is just

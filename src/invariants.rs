@@ -413,6 +413,8 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
                         Emit::Bytes(bytes) => {
                             format!("bytes {}", hex::encode(crate::ledger::sha256(bytes)))
                         }
+                        // Content-addressed: the digest is the object.
+                        Emit::Object(_) => format!("bytes {}", hex::encode(asset.built.sha256)),
                         // The digest captured at build time, not the bytes
                         // there now: a stale build of an edited source keeps
                         // its output path and source, but not its digest.
@@ -588,6 +590,10 @@ fn all_paths(base: &Path) -> Vec<(PathBuf, bool)> {
             .collect();
         entries.sort();
         for path in entries {
+            // twyla's own cache: not a project input.
+            if path.file_name().is_some_and(|name| name == ".twyla") {
+                continue;
+            }
             let is_dir = path.is_dir();
             out.push((path.strip_prefix(base).unwrap().to_path_buf(), is_dir));
             if is_dir {

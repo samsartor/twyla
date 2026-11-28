@@ -828,7 +828,7 @@ fn dispatch(state: &ServeState, path: &str) -> Response {
 /// with the Content-Type of its output path `dest`.
 fn serve_emit(dest: &Path, emit: &Emit) -> Response {
     match emit {
-        Emit::Copy(src) => match std::fs::read(src) {
+        Emit::Object(src) | Emit::Copy(src) => match std::fs::read(src) {
             Ok(body) => Response::bytes(200, mime_for(dest), body),
             Err(_) => Response::text(404, "asset source unreadable"),
         },

@@ -654,6 +654,10 @@ fn building_writes_nothing() {
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
+                // The asset cache is twyla's, not the bundler's.
+                if path.ends_with(".twyla") {
+                    continue;
+                }
                 if path.is_dir() {
                     stack.push(path.clone());
                 }
@@ -1816,6 +1820,10 @@ fn queries_write_nothing() {
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
+                // The asset cache is twyla's, not the bundler's.
+                if path.ends_with(".twyla") {
+                    continue;
+                }
                 if path.is_dir() {
                     stack.push(path.clone());
                 }
