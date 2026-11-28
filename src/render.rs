@@ -116,12 +116,12 @@ pub struct OutputDoc {
 /// from an earlier read. A source replaced in between publishes new bytes
 /// under the old fingerprint (serve can hit this even after a successful
 /// build, while the next rebuild is pending). Snapshotting `asset.file`
-/// sources into the [object store](crate::cache::ObjectStore) while hashing
+/// sources into the [object store](crate::cache::Cache) while hashing
 /// would fix it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Emit {
     /// Output a build just produced, held in memory until the resolver files
-    /// it in the object store ([`ObjectStore::absorb`](crate::cache::ObjectStore::absorb)).
+    /// it in the object store ([`Cache::absorb`](crate::cache::Cache::absorb)).
     /// Only outlives that if the store can't be written.
     Bytes(Bytes),
     /// An immutable, content-addressed file in the object store.

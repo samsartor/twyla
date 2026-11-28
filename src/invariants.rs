@@ -16,7 +16,10 @@
 //! - **Incremental = cold** ([`incremental_matches_cold`]): drive one
 //!   persistent [`DevSession`] through a seeded pseudo-random edit sequence,
 //!   as serve would, and after every step compare its output with a fresh
-//!   cold build of the same tree. [`polling_watcher_schedules_targeted_rebuilds`]
+//!   cold build of the same tree — and with a *restarted* build, a fresh
+//!   session reusing the on-disk asset cache the persistent one left behind
+//!   (the cold reference gets an empty cache of its own).
+//!   [`polling_watcher_schedules_targeted_rebuilds`]
 //!   drives a few targeted edits through the real (polling) watcher instead.
 //! - **Determinism** ([`cold_builds_are_deterministic`]): two cold builds of
 //!   one tree agree. See [`inline_document_names_are_stable_across_processes`]
@@ -479,8 +482,21 @@ fn describe_diff(a: &Snapshot, b: &Snapshot) -> String {
     }
 }
 
-/// A fresh session's first build of `base`: the cold reference.
+/// A fresh session's first build of `base`, with an empty asset cache of
+/// its own: the cold reference.
 fn cold(base: &Path) -> (Snapshot, WatchSet) {
+    let cache = tempfile::tempdir().unwrap();
+    let mut ctx = context(base);
+    ctx.cache_dir = cache.path().to_path_buf();
+    let mut session = DevSession::new(&ctx).unwrap();
+    let rebuild = session.rebuild();
+    (snapshot(&rebuild.result, base), rebuild.watch)
+}
+
+/// A fresh session's first build of `base` with the project's own asset
+/// cache: what restarting serve (or running `twyla build`) after the
+/// persistent session's builds sees.
+fn restarted(base: &Path) -> (Snapshot, WatchSet) {
     let mut session = DevSession::new(&context(base)).unwrap();
     let rebuild = session.rebuild();
     (snapshot(&rebuild.result, base), rebuild.watch)
@@ -1153,7 +1169,7 @@ impl Serve {
         if self.evict {
             comemo::evict(0);
         }
-        let (cold_output, _) = cold(&self.base);
+        let (cold_output, cold_watch) = cold(&self.base);
         if stale_paths(&self.watch).is_empty() && cold_output != self.output {
             return Err(format!(
                 "the edit changed the build but no watched path looks different:\n{}",
@@ -1173,6 +1189,26 @@ impl Serve {
         if !stale.is_empty() {
             return Err(format!(
                 "watch set is stale right after the rebuild: {stale:?}"
+            ));
+        }
+        // A restart reuses the on-disk cache the session just wrote; it must
+        // still agree with cold, and watch at least what cold watches (the
+        // session itself may watch more: it keeps every asset it built).
+        let (restarted_output, restarted_watch) = restarted(&self.base);
+        if restarted_output != cold_output {
+            return Err(format!(
+                "a restarted build from the on-disk cache differs from a cold build (- restarted, + cold):\n{}",
+                describe_diff(&restarted_output, &cold_output)
+            ));
+        }
+        let missing: Vec<_> = cold_watch
+            .paths
+            .keys()
+            .filter(|path| !restarted_watch.contains(path))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "a restarted build from the on-disk cache watches less: {missing:?}"
             ));
         }
         Ok(())

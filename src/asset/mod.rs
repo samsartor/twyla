@@ -233,6 +233,36 @@ impl AssetSpec {
             }
         )
     }
+
+    /// A short `kind source` label, e.g. for a warning that has lost its span.
+    pub fn describe(&self) -> String {
+        fn src(s: &AssetSource) -> String {
+            match s {
+                AssetSource::File(id) => id.vpath().get_with_slash().to_string(),
+                AssetSource::Bytes(b) => format!("<{} bytes>", b.len()),
+            }
+        }
+        match self {
+            AssetSpec::File { file } => format!("file {}", file.vpath().get_with_slash()),
+            AssetSpec::Sass { source, .. } => format!("sass {}", src(source)),
+            AssetSpec::Raw { bytes, .. } => format!("raw <{} bytes>", bytes.len()),
+            AssetSpec::Svg { source, .. } => format!("svg {}", src(source)),
+            AssetSpec::Image {
+                source,
+                width,
+                height,
+                format,
+                ..
+            } => format!("image {} {width:?}x{height:?} {format:?}", src(source)),
+            AssetSpec::Typst { input, format, .. } => match input {
+                typst_doc::TypstInput::File(id) => {
+                    format!("typst {} {format:?}", id.vpath().get_with_slash())
+                }
+                typst_doc::TypstInput::Content(_) => format!("typst <content> {format:?}"),
+            },
+            AssetSpec::Js { entry, .. } => format!("js {}", entry.vpath().get_with_slash()),
+        }
+    }
 }
 
 impl serde::Serialize for AssetSource {
@@ -543,7 +573,7 @@ pub struct Built {
     /// How the bytes reach the output. The only way to get at them: use
     /// [`Emit::read`] / [`Emit::write_to`], not the variants. A build
     /// returns [`Emit::Bytes`]; the resolver moves them into the
-    /// [object store](crate::cache::ObjectStore) right away.
+    /// [object store](crate::cache::Cache) right away.
     pub emit: Emit,
     /// SHA-256 of the *output* bytes (the fingerprint).
     pub sha256: [u8; 32],
@@ -591,7 +621,8 @@ pub struct Companion {
 }
 
 /// What a [`Companion`] is, which decides when it must be emitted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CompanionKind {
     /// A JS chunk the asset imports (statically or dynamically). An entry
     /// with chunk companions can't be inlined with `.read()`: its relative
