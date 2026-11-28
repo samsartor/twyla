@@ -146,7 +146,8 @@ pub const SHOW_RULE: ShowFn<SvgAsset> = |elem, engine, styles| {
 
 /// The `id` field's value: leave the root untouched, derive a stable id from
 /// the source content hash, or use a fixed string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum SvgId {
     None,
     Auto,

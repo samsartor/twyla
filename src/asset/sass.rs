@@ -169,7 +169,8 @@ pub(crate) fn build(
 
 /// Sass input syntax selection: infer it from a file extension, or specify it
 /// explicitly. Inline bytes cannot use [`Auto`](Self::Auto).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Format {
     /// Infer syntax from the source file's extension.
     Auto,
@@ -197,7 +198,8 @@ impl Format {
 }
 
 /// An explicitly selected Sass input syntax.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Syntax {
     /// Indented Sass syntax (`.sass`).
     Sass,
