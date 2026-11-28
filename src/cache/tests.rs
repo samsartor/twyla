@@ -133,3 +133,101 @@ fn inline_content_is_an_unstable_placeholder() {
     assert_eq!(ka, SpecKey::new(&spec("a")));
     assert!(ka.json["input"]["content"]["unstable-hash"].is_string());
 }
+
+// ---------------------------------------------------------------------------
+// Object store
+// ---------------------------------------------------------------------------
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    crate::ledger::sha256(bytes)
+}
+
+#[test]
+fn put_files_a_read_only_object_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObjectStore::new(dir.path().join(".twyla/cache"));
+    let sha = digest(b"body");
+    let path = store.put(b"body", &sha).unwrap();
+    assert_eq!(path, store.path(&sha));
+    assert_eq!(std::fs::read(&path).unwrap(), b"body");
+    assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
+    // Content-addressed: putting it again is a no-op, not a rewrite.
+    let stamp = crate::watch::Stamp::now(&path);
+    assert_eq!(store.put(b"body", &sha).unwrap(), path);
+    assert_eq!(crate::watch::Stamp::now(&path), stamp);
+    // No temporaries left behind.
+    let siblings: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
+    assert_eq!(siblings.len(), 1);
+    // `.twyla/` ignores itself.
+    let ignore = std::fs::read_to_string(dir.path().join(".twyla/.gitignore")).unwrap();
+    assert!(ignore.lines().any(|line| line == "*"));
+}
+
+#[test]
+fn absorb_moves_outputs_into_the_store() {
+    use crate::asset::{Companion, CompanionKind};
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObjectStore::new(dir.path().join("cache"));
+    let mut built = Built {
+        emit: Emit::Bytes(Bytes::new(b"main".to_vec())),
+        sha256: digest(b"main"),
+        ext: Some("js".into()),
+        stem: None,
+        dimensions: None,
+        elem_id: None,
+        output_path: None,
+        companions: vec![Companion {
+            path: "assets/chunk.js".into(),
+            emit: Emit::Bytes(Bytes::new(b"chunk".to_vec())),
+            sha256: digest(b"chunk"),
+            kind: CompanionKind::Chunk,
+        }],
+        preload: Vec::new(),
+    };
+    store.absorb(&mut built);
+    assert_eq!(built.emit, Emit::Object(store.path(&digest(b"main"))));
+    assert_eq!(
+        built.companions[0].emit,
+        Emit::Object(store.path(&digest(b"chunk")))
+    );
+    assert_eq!(built.emit.read().unwrap().as_slice(), b"main");
+}
+
+/// An unwritable cache keeps the bytes in memory rather than failing.
+#[test]
+fn absorb_keeps_bytes_when_the_store_is_unwritable() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file where the cache dir should be.
+    std::fs::write(dir.path().join("cache"), "").unwrap();
+    let store = ObjectStore::new(dir.path().join("cache"));
+    let mut emit = Emit::Bytes(Bytes::new(b"x".to_vec()));
+    store.absorb_emit(&mut emit, &digest(b"x"));
+    assert!(matches!(emit, Emit::Bytes(_)));
+}
+
+/// What a compile hands out holds no output bytes.
+#[test]
+fn resolved_assets_hold_no_bytes() {
+    use crate::render::RenderWorld;
+    use crate::resolver::Resolver;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("content")).unwrap();
+    std::fs::write(
+        dir.path().join("content/main.typ"),
+        "#context asset.sass(\"main.scss\").url()",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("content/main.scss"), "a { b: c }").unwrap();
+    let ctx = crate::project::TwylaContext::new(dir.path(), None).unwrap();
+    let world = RenderWorld::new(&ctx).unwrap();
+    let outputs = world.compile_bundle(&mut Resolver::new(&ctx)).unwrap();
+    let asset = outputs.assets().next().unwrap();
+    let Emit::Object(path) = &asset.built.emit else {
+        panic!("expected a stored object, got {:?}", asset.built.emit);
+    };
+    assert!(path.starts_with(ctx.cache_dir()));
+    assert_eq!(
+        crate::ledger::sha256(&std::fs::read(path).unwrap()),
+        asset.built.sha256
+    );
+}

@@ -44,6 +44,7 @@ use crate::asset::{
     AssetReq, AssetSpec, Built, Companion, CompanionKind, OutputReq, Resolution, ResolvedAsset,
     file, hash_spec, image, js, raw, sass, svg, typst_doc,
 };
+use crate::cache::ObjectStore;
 use crate::document::ResolvedDocument;
 use crate::ledger::{self, Dep, DepRecorder, Revalidation};
 use crate::project::TwylaContext;
@@ -107,6 +108,9 @@ pub struct Resolver {
     /// files themselves (through `building`) rather than through the live
     /// world. See [`crate::render::system_packages`].
     packages: SystemPackages,
+    /// Where every build's output goes as soon as it's built, so no output
+    /// is held in memory (see [`crate::cache`]).
+    store: ObjectStore,
     /// Counters for tests: how much work the asset pass did.
     pub stats: ResolverStats,
     /// Test hook: panic right after the next asset build, before its deps
@@ -191,6 +195,7 @@ impl Resolver {
             building: DepRecorder::new(),
             building_batch: Vec::new(),
             packages: crate::render::system_packages(ctx),
+            store: ObjectStore::new(ctx.cache_dir()),
             stats: ResolverStats::default(),
             #[cfg(test)]
             inject_build_panic: false,
@@ -549,7 +554,11 @@ impl Resolver {
 
         if !self.js_groups.contains_key(&cache_key) {
             let paths: Vec<PathBuf> = members.iter().map(|(path, _, _)| path.clone()).collect();
-            let group = js::build_group(&self.ctx, &paths, &cache_key.0.options, &self.building);
+            let mut group =
+                js::build_group(&self.ctx, &paths, &cache_key.0.options, &self.building);
+            if let Ok(built) = &mut group.result {
+                built.iter_mut().for_each(|built| self.store.absorb(built));
+            }
             #[cfg(test)]
             if std::mem::take(&mut self.inject_build_panic) {
                 panic!("injected asset build panic");
@@ -812,7 +821,8 @@ impl Resolver {
     }
 
     /// Process one spec into a [`ResolvedAsset`]: dispatch to the per-type build,
-    /// then add the shared fingerprinted output path + URL.
+    /// file its output in the object store, then add the shared fingerprinted
+    /// output path + URL.
     /// Every file read goes through `rec`; warnings go to `warnings` (stored
     /// with the entry by the caller).
     fn build_asset(
@@ -825,7 +835,7 @@ impl Resolver {
         diag_sources: &mut Vec<Source>,
     ) -> SourceResult<ResolvedAsset> {
         let _scope = typst_timing::TimingScope::with_span(spec.kind(), Some(span.into_raw()));
-        let built = match spec {
+        let mut built = match spec {
             AssetSpec::File { file } => file::build(*file, &self.ctx, span, rec)?,
             AssetSpec::Sass {
                 source,
@@ -879,6 +889,7 @@ impl Resolver {
             )?,
             AssetSpec::Js { .. } => unreachable!("built in groups by `prebuild_js_groups`"),
         };
+        self.store.absorb(&mut built);
         Ok(resolved_asset(&self.ctx, spec.clone(), span, built))
     }
 
