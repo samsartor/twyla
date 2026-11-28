@@ -434,7 +434,8 @@ pub const SHOW_RULE: ShowFn<JsAsset> = |elem, engine, styles| {
 };
 
 /// `format`: what kind of script to produce.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Format {
     /// An ES module.
     Esm,
@@ -443,7 +444,8 @@ pub enum Format {
 }
 
 /// `platform`: the environment the bundle runs in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Platform {
     Browser,
     Node,
@@ -464,7 +466,8 @@ impl From<Platform> for rolldown::Platform {
 /// plain strings rolldown takes (typst values already JSON-encoded), so it's
 /// hashable and comparable. Entries with equal options can share a build
 /// ([`build_group`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub struct JsOptions {
     pub minify: bool,
     pub sourcemap: bool,

@@ -103,9 +103,19 @@ use crate::render::Emit;
 
 /// What produces an asset's bytes — the cache/store key. An asset's output is
 /// a pure function of its spec, so this is what every map keys on.
-#[derive(Clone, PartialEq, Hash, Debug)]
+///
+/// In-process maps key on its `Hash`/`Eq`. The on-disk cache keys on its
+/// [`Serialize`](serde::Serialize) form instead ([`crate::cache::SpecKey`]):
+/// `Hash` isn't stable across processes (interned [`FileId`]s, typst's
+/// `Content` hashing vtable addresses and spans). Serialization is one-way
+/// (no `Deserialize`): a cache hit re-serializes the requested spec and
+/// compares. File ids serialize as their package + path, and in-memory bytes
+/// as their SHA-256, so the key never embeds source data.
+#[derive(Clone, PartialEq, Hash, Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum AssetSpec {
     File {
+        #[serde(serialize_with = "ser_file_id")]
         file: FileId,
     },
     Sass {
@@ -114,6 +124,7 @@ pub enum AssetSpec {
         minify: bool,
     },
     Raw {
+        #[serde(serialize_with = "ser_bytes")]
         bytes: Bytes,
         /// Output extension (drives the static server's Content-Type), sniffed
         /// by the caller; `None` → `bin`.
@@ -146,6 +157,7 @@ pub enum AssetSpec {
     },
     Js {
         /// The entry module, a project file.
+        #[serde(serialize_with = "ser_file_id")]
         entry: FileId,
         /// Every other `asset.js` field. Two entries with equal options can
         /// share one rolldown build (see [`js::build_group`]).
@@ -207,6 +219,64 @@ impl AssetSpec {
             Self::Js { .. } => "asset.js",
         }
     }
+
+    /// Whether this spec's [serialized form](serde::Serialize) means the
+    /// same thing in every process, so a cache entry written for it can be
+    /// loaded back by a later run. Only inline `asset.typst` content isn't:
+    /// it serializes as a process-local placeholder.
+    pub fn is_stable(&self) -> bool {
+        !matches!(
+            self,
+            AssetSpec::Typst {
+                input: typst_doc::TypstInput::Content(_),
+                ..
+            }
+        )
+    }
+}
+
+impl serde::Serialize for AssetSource {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(1))?;
+        match self {
+            Self::File(id) => map.serialize_entry("file", &StableFileId(*id))?,
+            Self::Bytes(bytes) => map.serialize_entry("bytes", &bytes_digest(bytes))?,
+        }
+        map.end()
+    }
+}
+
+/// A [`FileId`] as `{package, path}`: its root (`null` for the project,
+/// `"@ns/name:version"` for a package) and its root-relative path. Unlike
+/// the id itself, which is interned per process, this is stable.
+pub(crate) struct StableFileId(pub FileId);
+
+impl serde::Serialize for StableFileId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let package = match self.0.root() {
+            typst::syntax::VirtualRoot::Project => None,
+            typst::syntax::VirtualRoot::Package(spec) => Some(spec.to_string()),
+        };
+        let mut st = s.serialize_struct("FileId", 2)?;
+        st.serialize_field("package", &package)?;
+        st.serialize_field("path", self.0.vpath().get_with_slash())?;
+        st.end()
+    }
+}
+
+fn ser_file_id<S: serde::Serializer>(id: &FileId, s: S) -> Result<S::Ok, S::Error> {
+    serde::Serialize::serialize(&StableFileId(*id), s)
+}
+
+fn ser_bytes<S: serde::Serializer>(bytes: &Bytes, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&bytes_digest(bytes))
+}
+
+/// In-memory source bytes as they appear in a serialized spec.
+fn bytes_digest(bytes: &Bytes) -> String {
+    format!("sha256:{}", hex::encode(sha256(bytes)))
 }
 
 #[derive(Clone, PartialEq, Hash, Debug)]

@@ -208,7 +208,8 @@ pub const SHOW_RULE: ShowFn<ImageAsset> = |elem, engine, styles| {
 };
 
 /// How an image is fit into the requested `width`×`height`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Fit {
     /// Scale to fit *inside* the box, preserving aspect ratio (no crop).
     Contain,
@@ -219,7 +220,8 @@ pub enum Fit {
 }
 
 /// Resampling filter used when scaling, mapped onto [`image`]'s [`FilterType`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Filter {
     /// Nearest-neighbor — fastest, blocky.
     Nearest,
@@ -246,7 +248,8 @@ impl From<Filter> for FilterType {
 }
 
 /// Output image format selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Format {
     /// Preserve the detected source format.
     Auto,
@@ -274,7 +277,8 @@ impl Format {
 }
 
 /// An explicitly selected raster output format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum OutputFormat {
     Png,
     Jpeg,
