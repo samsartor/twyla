@@ -145,7 +145,7 @@ fn digest(bytes: &[u8]) -> [u8; 32] {
 #[test]
 fn put_files_a_read_only_object_once() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Cache::new(dir.path().join(".twyla/cache"));
+    let store = Cache::new(dir.path(), dir.path().join(".twyla/cache"));
     let sha = digest(b"body");
     let path = store.put(b"body", &sha).unwrap();
     assert_eq!(path, store.object_path(&sha));
@@ -167,7 +167,7 @@ fn put_files_a_read_only_object_once() {
 fn absorb_moves_outputs_into_the_store() {
     use crate::asset::{Companion, CompanionKind};
     let dir = tempfile::tempdir().unwrap();
-    let store = Cache::new(dir.path().join("cache"));
+    let store = Cache::new(dir.path(), dir.path().join("cache"));
     let mut built = Built {
         emit: Emit::Bytes(Bytes::new(b"main".to_vec())),
         sha256: digest(b"main"),
@@ -202,7 +202,7 @@ fn absorb_keeps_bytes_when_the_store_is_unwritable() {
     let dir = tempfile::tempdir().unwrap();
     // A file where the cache dir should be.
     std::fs::write(dir.path().join("cache"), "").unwrap();
-    let store = Cache::new(dir.path().join("cache"));
+    let store = Cache::new(dir.path(), dir.path().join("cache"));
     let mut emit = Emit::Bytes(Bytes::new(b"x".to_vec()));
     store.absorb_emit(&mut emit, &digest(b"x"));
     assert!(matches!(emit, Emit::Bytes(_)));
@@ -266,7 +266,7 @@ fn build_links_objects_and_rebuilds_over_them() {
         })
         .unwrap()
     };
-    let store = Cache::new(ctx.cache_dir.clone());
+    let store = Cache::new(&ctx.root, ctx.cache_dir.clone());
 
     build();
     let css = std::fs::read(out.join("main.css")).unwrap();
@@ -436,6 +436,28 @@ mod restart {
         }
     }
 
+    /// A checkout copied along with its `.twyla` doesn't trust the copied
+    /// entries: their deps are the original checkout's files, which may
+    /// still be there, unchanged, when the copy is edited.
+    #[test]
+    fn a_copied_checkout_rebuilds() {
+        let (ctx, dir) = project(SASS, &[("content/main.scss", "a { b: c }")]);
+        let (first, ..) = run(&ctx);
+        let copy = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(format!("{}/.", dir.path().display()))
+            .arg(copy.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(copy.path().join("content/main.scss"), "a { b: d }").unwrap();
+        let copied = TwylaContext::new(copy.path(), None).unwrap();
+        let (second, builds, _) = run(&copied);
+        assert_eq!(builds, 1, "rebuilt in the copy");
+        assert_ne!(second, first);
+    }
+
     /// Inline `asset.typst` content gets an entry, but no later run trusts
     /// it, and each successful run sweeps away the ones it doesn't hold.
     #[test]
@@ -450,7 +472,7 @@ mod restart {
         let mut json: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&mine).unwrap()).unwrap();
         let orphan = super::digest(b"orphan");
-        Cache::new(ctx.cache_dir.clone())
+        Cache::new(&ctx.root, ctx.cache_dir.clone())
             .put(b"orphan", &orphan)
             .unwrap();
         json["built"]["sha256"] = hex::encode(orphan).into();
@@ -458,7 +480,7 @@ mod restart {
 
         assert_eq!(run(&ctx).1, 1);
         assert_eq!(entries(&ctx).len(), 1, "the stale entry was swept");
-        let store = Cache::new(ctx.cache_dir.clone());
+        let store = Cache::new(&ctx.root, ctx.cache_dir.clone());
         assert!(!store.object_path(&orphan).exists(), "with its object");
         let [kept] = entries(&ctx).try_into().unwrap();
         let json: serde_json::Value =
