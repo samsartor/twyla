@@ -3,9 +3,12 @@
 //!
 //! ```text
 //! .twyla/cache/
-//!   objects/ab/ab12…ef     an asset output, named by its SHA-256
-//!   entries/cd/cd34…01.json  one per asset spec, named by its SpecKey
-//!   entries/unstable/…json   the same, for specs no later run can load
+//!   objects/ab/ab12…ef         an asset output, named by its SHA-256
+//!   entries/cd/cd34…01.json    one per asset spec, named by its SpecKey
+//!   runs/<run>.lock            held (locked) by each running twyla
+//!   runs/<run>/entries/…json   that run's entries for specs no later run
+//!                              can load
+//!   runs/<run>/live.json       the objects that run holds in memory
 //! ```
 //!
 //! **Objects** are asset outputs, content-addressed, written once and never
@@ -27,6 +30,14 @@
 //! a missing object) is a miss: the spec is rebuilt and its entry
 //! overwritten. Failed builds aren't stored.
 //!
+//! **Objects are collected** ([`Cache::collect`]) after each successful
+//! compile, not deleted when an entry stops pointing at them: one object can
+//! be several specs' output, and other twyla processes (a `twyla build`
+//! next to a `twyla serve`) may be using one no entry points at any more.
+//! An object is deleted only once no entry, no live run, and nothing in
+//! this process refers to it, and it hasn't been written or reused for an
+//! hour (another process may have just filed it and not yet recorded it).
+//!
 //! Specs are keyed by their [`SpecKey`]: the SHA-256 of the spec's
 //! serialized form. `Hash` can't be used for this — it isn't stable across
 //! processes (see [`AssetSpec`]).
@@ -43,6 +54,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -62,6 +74,11 @@ pub const FORMAT_VERSION: u32 = 1;
 /// ignored.
 const TWYLA_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// How long an unreferenced object is kept after it was last written or
+/// reused: long enough that another process that just filed it has
+/// recorded it in an entry or its `live.json`.
+const GRACE: Duration = Duration::from_secs(60 * 60);
+
 /// A project's on-disk cache. See the module docs.
 #[derive(Debug)]
 pub struct Cache {
@@ -73,6 +90,29 @@ pub struct Cache {
     root: PathBuf,
     /// Set once the cache dir (and `.twyla/.gitignore`) exist.
     ready: OnceLock<()>,
+    /// This process's run dir, created on first use.
+    run: OnceLock<Run>,
+}
+
+/// A run's `runs/<run>/` dir, and the lock on `runs/<run>.lock` that tells
+/// other processes it's still running. Removed when the [`Cache`] is
+/// dropped.
+#[derive(Debug)]
+struct Run {
+    dir: PathBuf,
+    lock_path: PathBuf,
+    lock: fs::File,
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            // Unlock (close) first: Windows can't delete an open file.
+            drop(run.lock);
+            let _ = fs::remove_dir_all(&run.dir);
+            let _ = fs::remove_file(&run.lock_path);
+        }
+    }
 }
 
 /// A cache entry that still holds: what a spec built to.
@@ -93,6 +133,7 @@ impl Cache {
             dir: cache_dir,
             root: root.to_path_buf(),
             ready: OnceLock::new(),
+            run: OnceLock::new(),
         }
     }
 
@@ -105,7 +146,8 @@ impl Cache {
     }
 
     /// File `bytes`, whose SHA-256 is `sha256`, as an object and return its
-    /// path. A no-op if the object already exists: same digest, same bytes.
+    /// path. Just touched if the object already exists: same digest, same
+    /// bytes.
     ///
     /// Written to a temporary name and renamed into place, so a reader
     /// (another thread, or a second twyla process sharing the cache) sees a
@@ -116,6 +158,9 @@ impl Cache {
     pub fn put(&self, bytes: &[u8], sha256: &[u8; 32]) -> io::Result<PathBuf> {
         let path = self.object_path(sha256);
         if path.exists() {
+            // Reused: restart its grace period, so a concurrent `collect`
+            // doesn't take it before this run records it.
+            touch(&path);
             return Ok(path);
         }
         self.ensure_dir()?;
@@ -156,32 +201,57 @@ impl Cache {
 
     // -- entries ------------------------------------------------------------
 
-    /// `entries/ab/<key>.json`, or `entries/unstable/<key>.json` for an
-    /// unstable spec (see [`sweep_unstable`](Self::sweep_unstable)).
-    fn entry_path(&self, key: &SpecKey) -> PathBuf {
-        let shard = if key.stable {
-            &key.hex[..2]
+    /// `entries/ab/<key>.json`, or `runs/<run>/entries/<key>.json` for an
+    /// unstable spec: no other run could load it (its key is a
+    /// process-local hash), so it lives and dies with this run.
+    fn entry_path(&self, key: &SpecKey) -> io::Result<PathBuf> {
+        let dir = if key.stable {
+            self.dir.join("entries").join(&key.hex[..2])
         } else {
-            "unstable"
+            self.run()?.dir.join("entries")
         };
-        self.dir
-            .join("entries")
-            .join(shard)
-            .join(format!("{}.json", key.hex))
+        Ok(dir.join(format!("{}.json", key.hex)))
     }
 
-    /// Delete the entries of unstable specs (inline `asset.typst` content)
-    /// except `keep`'s, with the objects only they used (unless `live`).
-    ///
-    /// No run can load an unstable entry (its key is a process-local hash),
-    /// and the next run of the same site writes its own under new keys, so
-    /// they'd otherwise pile up run after run. They're kept only to record
-    /// which objects the run that wrote them uses: a run calls this once it
-    /// has compiled successfully, with the keys it holds. (A second twyla
-    /// running on the same project at the same time loses its unstable
-    /// entries this way, and possibly their objects, until it rebuilds them.)
-    pub fn sweep_unstable(&self, keep: &HashSet<String>, live: impl Fn(&[u8; 32]) -> bool) {
-        let Ok(dir) = fs::read_dir(self.dir.join("entries").join("unstable")) else {
+    /// This process's run dir, created and locked on first use. The lock
+    /// file comes first, so a dir whose lock is free is always a dead run's.
+    fn run(&self) -> io::Result<&Run> {
+        if let Some(run) = self.run.get() {
+            return Ok(run);
+        }
+        self.ensure_dir()?;
+        let runs = self.dir.join("runs");
+        fs::create_dir_all(&runs)?;
+        let name = run_name();
+        let lock_path = runs.join(format!("{name}.lock"));
+        let lock = create_new(&lock_path)?;
+        lock.lock()?;
+        let dir = runs.join(name);
+        fs::create_dir_all(dir.join("entries"))?;
+        let run = Run {
+            dir,
+            lock_path,
+            lock,
+        };
+        // Another thread may have won; its run is used, and ours dropped.
+        if let Err(run) = self.run.set(run) {
+            drop(run.lock);
+            let _ = fs::remove_dir_all(&run.dir);
+            let _ = fs::remove_file(&run.lock_path);
+        }
+        Ok(self.run.get().expect("just set"))
+    }
+
+    /// Delete this run's entries for unstable specs (inline `asset.typst`
+    /// content) except `keep`'s. Called once a run has compiled
+    /// successfully, with the keys it holds; without it a long `serve`
+    /// session would collect one per inline content edit. Their objects are
+    /// left to [`collect`](Self::collect).
+    pub fn sweep_unstable(&self, keep: &HashSet<String>) {
+        let Some(run) = self.run.get() else {
+            return;
+        };
+        let Ok(dir) = fs::read_dir(run.dir.join("entries")) else {
             return;
         };
         for file in dir.flatten() {
@@ -189,15 +259,100 @@ impl Cache {
             let Some(hex) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            if keep.contains(hex) || path.extension().is_none_or(|ext| ext != "json") {
+            if !keep.contains(hex) {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
+    /// Delete the objects nothing refers to, and the run dirs of twylas
+    /// that are no longer running. `live` is every object this process
+    /// holds in memory; it's recorded in this run's `live.json` first, for
+    /// other processes collecting at the same time.
+    ///
+    /// An object is referenced by an entry (any version that parses), by a
+    /// live run's `live.json` or entries, or by `live`. An unreferenced one
+    /// is still kept until it's [`GRACE`] old, since another process may
+    /// have filed it (or reused it) and not recorded it yet. Best effort
+    /// throughout: an error skips a file, never fails the compile.
+    pub fn collect(&self, live: &HashSet<[u8; 32]>) {
+        let Ok(run) = self.run() else {
+            return;
+        };
+        let mut live_list: Vec<String> = live.iter().map(hex::encode).collect();
+        live_list.sort();
+        let Ok(json) = serde_json::to_vec(&live_list) else {
+            return;
+        };
+        if replace_via_temp(&run.dir.join("live.json"), |tmp| {
+            create_new(tmp)?.write_all(&json)
+        })
+        .is_err()
+        {
+            return;
+        }
+
+        let mut referenced = live.clone();
+        for path in json_files(&self.dir.join("entries"), 2) {
+            referenced.extend(old_objects(&path));
+        }
+        let runs = self.dir.join("runs");
+        for file in fs::read_dir(&runs).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.extension().is_some_and(|ext| ext == "lock") || path == run.dir {
                 continue;
             }
-            let objects = old_objects(&path);
-            if fs::remove_file(&path).is_ok() {
-                for sha in objects {
-                    if !live(&sha) {
-                        let _ = fs::remove_file(self.object_path(&sha));
-                    }
+            let lock_path = path.with_extension("lock");
+            let running = fs::File::open(&lock_path).is_ok_and(|lock| match lock.try_lock() {
+                Ok(()) => false,
+                Err(fs::TryLockError::WouldBlock) => true,
+                // Can't tell: assume it's running.
+                Err(fs::TryLockError::Error(_)) => true,
+            });
+            if !running {
+                let _ = fs::remove_dir_all(&path);
+                let _ = fs::remove_file(&lock_path);
+                continue;
+            }
+            if let Ok(bytes) = fs::read(path.join("live.json"))
+                && let Ok(list) = serde_json::from_slice::<Vec<String>>(&bytes)
+            {
+                referenced.extend(list.iter().filter_map(|hex| parse_sha(hex)));
+            }
+            for entry in json_files(&path.join("entries"), 1) {
+                referenced.extend(old_objects(&entry));
+            }
+        }
+        // The lock files of runs that died before creating their dir.
+        for file in fs::read_dir(&runs).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.extension().is_some_and(|ext| ext == "lock")
+                && path != run.lock_path
+                && !path.with_extension("").exists()
+                && fs::File::open(&path).is_ok_and(|lock| lock.try_lock().is_ok())
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+
+        let now = SystemTime::now();
+        let shards = fs::read_dir(self.dir.join("objects")).into_iter().flatten();
+        for shard in shards.flatten() {
+            for file in fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+                let path = file.path();
+                let Some(sha) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(parse_sha)
+                else {
+                    continue;
+                };
+                let old = file
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .is_ok_and(|modified| now.duration_since(modified).unwrap_or_default() > GRACE);
+                if old && !referenced.contains(&sha) {
+                    remove_object(&path);
                 }
             }
         }
@@ -214,7 +369,7 @@ impl Cache {
         if !key.stable {
             return None;
         }
-        let path = self.entry_path(key);
+        let path = self.entry_path(key).ok()?;
         let mut entry: Entry = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
         if entry.format != FORMAT_VERSION
             || entry.twyla != TWYLA_VERSION
@@ -245,20 +400,9 @@ impl Cache {
     /// (best effort, like every cache write) when it can't be reused later:
     /// an output still in memory (the object store is unwritable), or a dep
     /// that hit a [transient](ledger::is_transient) error, which never
-    /// revalidates.
-    ///
-    /// The objects only the replaced entry used are deleted, unless `live`
-    /// says something in memory still points at them. Another entry on disk
-    /// may share one (two specs that built identical bytes); it then finds
-    /// its object missing when loaded, and rebuilds.
-    pub fn save(
-        &self,
-        key: &SpecKey,
-        built: &Built,
-        deps: &[Dep],
-        warnings: &[SourceDiagnostic],
-        live: impl Fn(&[u8; 32]) -> bool,
-    ) {
+    /// revalidates. The replaced entry's objects are left to
+    /// [`collect`](Self::collect).
+    pub fn save(&self, key: &SpecKey, built: &Built, deps: &[Dep], warnings: &[SourceDiagnostic]) {
         if deps
             .iter()
             .any(|dep| dep.error.is_some_and(ledger::is_transient))
@@ -277,16 +421,11 @@ impl Cache {
             deps: deps.to_vec(),
             warnings: warnings.iter().map(warning_text).collect(),
         };
-        let path = self.entry_path(key);
-        let old = old_objects(&path);
-        if self.ensure_dir().is_err() || write_atomically(&path, &entry).is_err() {
+        if self.ensure_dir().is_err() {
             return;
         }
-        let new = entry.built.objects();
-        for sha in old {
-            if !new.contains(&sha) && !live(&sha) {
-                let _ = fs::remove_file(self.object_path(&sha));
-            }
+        if let Ok(path) = self.entry_path(key) {
+            let _ = write_atomically(&path, &entry);
         }
     }
 
@@ -362,12 +501,55 @@ pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
 /// nonce (so a reused pid doesn't retrace a crashed run's names), and a
 /// counter.
 fn temp_path(dir: &Path) -> PathBuf {
-    use std::hash::{BuildHasher, RandomState};
-    static NONCE: OnceLock<u64> = OnceLock::new();
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nonce = NONCE.get_or_init(|| RandomState::new().hash_one(std::process::id()));
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".tmp-{}-{nonce:016x}-{n}", std::process::id()))
+    dir.join(format!(".tmp-{}-{n}", run_name()))
+}
+
+/// This process's name for itself, unique across processes: the pid and a
+/// random nonce (so a reused pid doesn't retrace a dead process's names).
+fn run_name() -> &'static str {
+    use std::hash::{BuildHasher, RandomState};
+    static NAME: OnceLock<String> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let nonce = RandomState::new().hash_one(std::process::id());
+        format!("{}-{nonce:016x}", std::process::id())
+    })
+}
+
+/// Restart `path`'s [`GRACE`] period. Best effort.
+fn touch(path: &Path) {
+    let _ = fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()));
+}
+
+/// Delete an object, which is read-only: fine on Unix (it's the dir's mode
+/// that matters), but Windows refuses until the flag is cleared.
+fn remove_object(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        let _ = fs::set_permissions(path, perms);
+    }
+    let _ = fs::remove_file(path);
+}
+
+/// The `.json` files `depth` levels of directories below `dir`.
+fn json_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
+    let Ok(read) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let files = read.flatten().map(|file| file.path());
+    if depth <= 1 {
+        files
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect()
+    } else {
+        files
+            .flat_map(|path| json_files(&path, depth - 1))
+            .collect()
+    }
 }
 
 /// Write `entry` to `path` via a temporary file and a rename, so a reader
@@ -537,19 +719,6 @@ impl StoredBuilt {
                 .collect::<Option<_>>()?,
             preload: self.preload.clone(),
         })
-    }
-
-    /// The objects this build's outputs are.
-    fn objects(&self) -> Vec<[u8; 32]> {
-        let own = (self.emit == StoredEmit::Object).then_some(self.sha256);
-        own.into_iter()
-            .chain(
-                self.companions
-                    .iter()
-                    .filter(|c| c.emit == StoredEmit::Object)
-                    .map(|c| c.sha256),
-            )
-            .collect()
     }
 }
 

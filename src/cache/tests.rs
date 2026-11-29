@@ -151,10 +151,16 @@ fn put_files_a_read_only_object_once() {
     assert_eq!(path, store.object_path(&sha));
     assert_eq!(std::fs::read(&path).unwrap(), b"body");
     assert!(std::fs::metadata(&path).unwrap().permissions().readonly());
-    // Content-addressed: putting it again is a no-op, not a rewrite.
-    let stamp = crate::watch::Stamp::now(&path);
+    // Content-addressed: putting it again just touches it (restarting its
+    // grace period), not a rewrite.
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
     assert_eq!(store.put(b"body", &sha).unwrap(), path);
-    assert_eq!(crate::watch::Stamp::now(&path), stamp);
+    assert_eq!(std::fs::read(&path).unwrap(), b"body");
+    assert!(std::fs::metadata(&path).unwrap().modified().unwrap() > then);
     // No temporaries left behind.
     let siblings: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
     assert_eq!(siblings.len(), 1);
@@ -277,17 +283,13 @@ fn build_links_objects_and_rebuilds_over_them() {
     build();
     assert_eq!(ino(&out.join("main.css")), ino(&object));
 
-    // A changed stylesheet replaces the output (by rename: writing through
-    // the link would have changed the old object before it went), and the
-    // superseded entry's object is cleaned up.
-    let witness = root.join("witness");
-    std::fs::hard_link(&object, &witness).unwrap();
+    // A changed stylesheet replaces the output by rename: writing through
+    // the link would have changed the old object.
     std::fs::write(root.join("content/main.scss"), "a { b: d }").unwrap();
     build();
     let css2 = std::fs::read(out.join("main.css")).unwrap();
     assert_ne!(css2, css);
-    assert!(!object.exists());
-    assert_eq!(std::fs::read(&witness).unwrap(), css);
+    assert_eq!(std::fs::read(&object).unwrap(), css);
     assert_eq!(
         ino(&out.join("main.css")),
         ino(&store.object_path(&digest(&css2)))
@@ -355,14 +357,22 @@ mod restart {
     /// (and so the same on-disk cache). Returns the emitted assets, how many builds
     /// ran, and the warnings.
     fn run(ctx: &TwylaContext) -> (String, usize, Vec<SourceDiagnostic>) {
+        run_with(ctx, &mut Resolver::new(ctx))
+    }
+
+    /// [`run`] with a given resolver (and so the same cache run).
+    fn run_with(
+        ctx: &TwylaContext,
+        resolver: &mut Resolver,
+    ) -> (String, usize, Vec<SourceDiagnostic>) {
+        resolver.stats = Default::default();
         let world = RenderWorld::new(ctx).unwrap();
         let main = super::project("content/main.typ");
-        let mut resolver = Resolver::new(ctx);
         let warned = crate::compile::compile_bundle(
             ctx,
             &world,
             &[main],
-            &mut resolver,
+            resolver,
             &crate::progress::hidden(),
         );
         let bundle = warned.output.expect("compile failed");
@@ -479,35 +489,150 @@ mod restart {
         assert_ne!(second, first);
     }
 
-    /// Inline `asset.typst` content gets an entry, but no later run trusts
-    /// it, and each successful run sweeps away the ones it doesn't hold.
+    /// Inline `asset.typst` content gets an entry, in the run's own dir,
+    /// but no later run trusts it, and the dir goes with the run.
     #[test]
     fn inline_content_is_never_loaded() {
-        let (ctx, _dir) = project("#context asset.typst([hi], format: \"svg\").url()", &[]);
-        assert_eq!(run(&ctx).1, 1);
-        assert_eq!(entries(&ctx).len(), 1);
-        // Pretend an earlier process left one under another placeholder
-        // hash, with an object nothing else uses.
-        let unstable = ctx.cache_dir.join("entries/unstable");
-        let [mine] = entries(&ctx).try_into().unwrap();
-        let mut json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&mine).unwrap()).unwrap();
-        let orphan = super::digest(b"orphan");
-        Cache::new(&ctx.root, ctx.cache_dir.clone())
-            .put(b"orphan", &orphan)
-            .unwrap();
-        json["built"]["sha256"] = hex::encode(orphan).into();
-        std::fs::write(unstable.join("0000.json"), json.to_string()).unwrap();
+        let (ctx, _dir) = project(INLINE, &[]);
+        let mut resolver = Resolver::new(&ctx);
+        assert_eq!(run_with(&ctx, &mut resolver).1, 1);
+        assert_eq!(run_entries(&ctx).len(), 1);
+        assert!(entries(&ctx).is_empty(), "not with the stable entries");
+        drop(resolver);
+        assert!(run_entries(&ctx).is_empty(), "removed with the run");
+        assert_eq!(run(&ctx).1, 1, "rebuilt");
+    }
 
-        assert_eq!(run(&ctx).1, 1);
-        assert_eq!(entries(&ctx).len(), 1, "the stale entry was swept");
+    const INLINE: &str = "#context asset.typst([hi], format: \"svg\").url()";
+
+    /// Every unstable entry, in any run's dir.
+    fn run_entries(ctx: &TwylaContext) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for run in std::fs::read_dir(ctx.cache_dir.join("runs"))
+            .into_iter()
+            .flatten()
+        {
+            let dir = run.unwrap().path().join("entries");
+            for entry in std::fs::read_dir(dir).into_iter().flatten() {
+                out.push(entry.unwrap().path());
+            }
+        }
+        out
+    }
+
+    /// Make an object look like it was written two hours ago: past
+    /// [`GRACE`](super::super::GRACE).
+    fn age(path: &std::path::Path) {
+        let then = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        std::fs::File::open(path)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+
+    /// Every object, aged.
+    fn age_all(ctx: &TwylaContext) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        for shard in std::fs::read_dir(ctx.cache_dir.join("objects")).unwrap() {
+            for object in std::fs::read_dir(shard.unwrap().path()).unwrap() {
+                let path = object.unwrap().path();
+                age(&path);
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    /// A successful compile deletes the objects nothing refers to, once
+    /// they're old enough, and keeps the rest.
+    #[test]
+    fn unreferenced_objects_are_collected() {
+        let (ctx, _dir) = project(SASS, &[("content/main.scss", "a { b: c }")]);
+        run(&ctx);
         let store = Cache::new(&ctx.root, ctx.cache_dir.clone());
-        assert!(!store.object_path(&orphan).exists(), "with its object");
-        let [kept] = entries(&ctx).try_into().unwrap();
-        let json: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
-        let sha = super::parse_sha(json["built"]["sha256"].as_str().unwrap()).unwrap();
-        assert!(store.object_path(&sha).exists(), "the live object stays");
+        let [used] = age_all(&ctx).try_into().unwrap();
+        let old = store.put(b"old", &super::digest(b"old")).unwrap();
+        age(&old);
+        let fresh = store.put(b"fresh", &super::digest(b"fresh")).unwrap();
+        assert_eq!(run(&ctx).1, 0);
+        assert!(used.exists(), "an entry refers to it");
+        assert!(!old.exists(), "collected");
+        assert!(fresh.exists(), "too new to collect");
+    }
+
+    /// Two specs that build identical bytes share an object, which outlives
+    /// either one changing.
+    #[test]
+    fn a_shared_object_outlives_one_user() {
+        let main = "#context asset.sass(\"a.scss\").url()\n#context asset.sass(\"b.scss\").url()";
+        let (ctx, dir) = project(
+            main,
+            &[
+                ("content/a.scss", "a { b: c }"),
+                ("content/b.scss", "a { b: c }"),
+            ],
+        );
+        assert_eq!(run(&ctx).1, 2);
+        let [shared] = age_all(&ctx).try_into().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        std::fs::write(dir.path().join("content/a.scss"), "a { b: d }").unwrap();
+        assert_eq!(run(&ctx).1, 1);
+        age_all(&ctx);
+        assert_eq!(run(&ctx).1, 0);
+        assert!(shared.exists(), "b's entry still refers to it");
+    }
+
+    /// Another twyla that's still running keeps the objects it holds, even
+    /// those no entry refers to any more; once it's gone, they're collected.
+    #[test]
+    fn a_running_twyla_keeps_its_objects() {
+        let (ctx, dir) = project(INLINE, &[]);
+        // `File::lock` is per open file, so a second resolver in this
+        // process looks like another process.
+        let mut other = Resolver::new(&ctx);
+        run_with(&ctx, &mut other);
+        let held = age_all(&ctx);
+        assert!(!held.is_empty());
+        std::fs::write(
+            dir.path().join("content/main.typ"),
+            INLINE.replace("[hi]", "[bye]"),
+        )
+        .unwrap();
+        run(&ctx);
+        assert!(
+            held.iter().all(|path| path.exists()),
+            "the other run holds them"
+        );
+        drop(other);
+        run(&ctx);
+        assert!(held.iter().all(|path| !path.exists()), "collected");
+        let runs: Vec<_> = std::fs::read_dir(ctx.cache_dir.join("runs"))
+            .unwrap()
+            .collect();
+        assert!(runs.is_empty(), "no run dirs left: {runs:?}");
+    }
+
+    /// A run that died (its lock is free) loses its dir, and with it the
+    /// claim on its objects.
+    #[test]
+    fn a_dead_runs_dir_is_removed() {
+        let (ctx, _dir) = project(SASS, &[("content/main.scss", "a { b: c }")]);
+        let store = Cache::new(&ctx.root, ctx.cache_dir.clone());
+        let orphan = super::digest(b"orphan");
+        let path = store.put(b"orphan", &orphan).unwrap();
+        age(&path);
+        let dead = ctx.cache_dir.join("runs/1-dead");
+        std::fs::create_dir_all(&dead).unwrap();
+        std::fs::write(ctx.cache_dir.join("runs/1-dead.lock"), "").unwrap();
+        std::fs::write(
+            dead.join("live.json"),
+            serde_json::to_string(&[hex::encode(orphan)]).unwrap(),
+        )
+        .unwrap();
+        run(&ctx);
+        assert!(!dead.exists());
+        assert!(!ctx.cache_dir.join("runs/1-dead.lock").exists());
+        assert!(!path.exists());
     }
 
     /// A cached build's warnings come back as text, saying where from.
