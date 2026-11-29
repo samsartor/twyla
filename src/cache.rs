@@ -119,24 +119,17 @@ impl Cache {
             return Ok(path);
         }
         self.ensure_dir()?;
-        let parent = path.parent().expect("objects have a parent");
-        fs::create_dir_all(parent)?;
-        let tmp = temp_path(parent);
-        let written = (|| {
-            let mut file = fs::File::create(&tmp)?;
+        fs::create_dir_all(path.parent().expect("objects have a parent"))?;
+        let written = replace_via_temp(&path, |tmp| {
+            let mut file = create_new(tmp)?;
             file.write_all(bytes)?;
             let mut perms = file.metadata()?.permissions();
             perms.set_readonly(true);
-            file.set_permissions(perms)?;
-            drop(file);
-            fs::rename(&tmp, &path)
-        })();
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
-            // Lost a race with another writer of the same object: fine.
-            if path.exists() {
-                return Ok(path);
-            }
+            file.set_permissions(perms)
+        });
+        // Lost a race with another writer of the same object: fine.
+        if written.is_err() && path.exists() {
+            return Ok(path);
         }
         written.map(|()| path)
     }
@@ -317,25 +310,72 @@ impl Cache {
     }
 }
 
-/// A fresh temporary name in `dir`, unique across threads and processes.
-pub(crate) fn temp_path(dir: &Path) -> PathBuf {
+/// Replace `dest` by filling a fresh temporary file next to it and renaming
+/// that over `dest`, so a reader sees the old file or the new one, never a
+/// partial one, and the old file is never opened for writing.
+///
+/// `fill` must create the temporary file exclusively (with [`create_new`]
+/// or a hard link), failing with [`io::ErrorKind::AlreadyExists`] if the
+/// name is taken: a file there (a stray temp from a crashed run, or a site
+/// output that happens to look like one) is never truncated or deleted, just
+/// skipped for another name.
+pub(crate) fn replace_via_temp(
+    dest: &Path,
+    mut fill: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let dir = dest.parent().unwrap_or(Path::new("."));
+    let mut attempts = 0;
+    loop {
+        let tmp = temp_path(dir);
+        match fill(&tmp) {
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempts < 8 => {
+                attempts += 1;
+            }
+            Err(err) => {
+                // Only a file this call created; `AlreadyExists` means
+                // `fill` created nothing.
+                if err.kind() != io::ErrorKind::AlreadyExists {
+                    let _ = fs::remove_file(&tmp);
+                }
+                return Err(err);
+            }
+            Ok(()) => {
+                let renamed = fs::rename(&tmp, dest);
+                if renamed.is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+                return renamed;
+            }
+        }
+    }
+}
+
+/// Create a file that must not exist yet (see [`replace_via_temp`]).
+pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
+/// A fresh temporary name in `dir`: the process id, a per-process random
+/// nonce (so a reused pid doesn't retrace a crashed run's names), and a
+/// counter.
+fn temp_path(dir: &Path) -> PathBuf {
+    use std::hash::{BuildHasher, RandomState};
+    static NONCE: OnceLock<u64> = OnceLock::new();
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nonce = NONCE.get_or_init(|| RandomState::new().hash_one(std::process::id()));
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".tmp-{}-{n}", std::process::id()))
+    dir.join(format!(".tmp-{}-{nonce:016x}-{n}", std::process::id()))
 }
 
 /// Write `entry` to `path` via a temporary file and a rename, so a reader
 /// never sees a partial entry.
 fn write_atomically(path: &Path, entry: &Entry) -> io::Result<()> {
-    let parent = path.parent().expect("entries have a parent");
-    fs::create_dir_all(parent)?;
-    let tmp = temp_path(parent);
+    fs::create_dir_all(path.parent().expect("entries have a parent"))?;
     let json = serde_json::to_vec_pretty(entry).map_err(io::Error::other)?;
-    let result = fs::write(&tmp, json).and_then(|()| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    replace_via_temp(path, |tmp| create_new(tmp)?.write_all(&json))
 }
 
 /// The objects the entry at `path` points to, as far as it can be read: any

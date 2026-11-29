@@ -8,6 +8,7 @@
 //! compile once, and drop it.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::{fmt, fs, io};
@@ -35,6 +36,7 @@ use typst_kit::packages::{FsPackages, SystemPackages, UniversePackages};
 use typst_library::Feature;
 
 use crate::asset::ResolvedAsset;
+use crate::cache::create_new;
 use crate::compile::CompiledBundle;
 use crate::document::ResolvedDocument;
 use crate::ledger::{self, Dep};
@@ -138,21 +140,22 @@ impl Emit {
     /// file is copied.
     pub(crate) fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
-            Emit::Bytes(bytes) => replace_file(dest, |tmp| fs::write(tmp, bytes)),
+            Emit::Bytes(bytes) => replace_file(dest, |tmp| create_new(tmp)?.write_all(bytes)),
             Emit::Object(src) => {
                 if same_file(src, dest) {
                     return Ok(());
                 }
                 replace_file(dest, |tmp| {
-                    fs::hard_link(src, tmp).or_else(|_| {
+                    fs::hard_link(src, tmp).or_else(|err| {
+                        if err.kind() == io::ErrorKind::AlreadyExists {
+                            return Err(err);
+                        }
                         // Another filesystem (or one without hard links).
-                        // Not `fs::copy`, which would copy the object's
-                        // read-only mode.
-                        io::copy(&mut fs::File::open(src)?, &mut fs::File::create(tmp)?).map(drop)
+                        copy_new(src, tmp)
                     })
                 })
             }
-            Emit::Copy(src) => replace_file(dest, |tmp| fs::copy(src, tmp).map(drop)),
+            Emit::Copy(src) => replace_file(dest, |tmp| copy_new(src, tmp)),
         }
     }
 
@@ -212,10 +215,12 @@ impl Output {
     /// static files are copied.
     pub fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
-            Output::Doc(d) => replace_file(dest, |tmp| fs::write(tmp, &d.html)),
+            Output::Doc(d) => {
+                replace_file(dest, |tmp| create_new(tmp)?.write_all(d.html.as_bytes()))
+            }
             Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
             Output::Companion { emit, .. } => emit.write_to(dest),
-            Output::Static(_, src) => replace_file(dest, |tmp| fs::copy(src, tmp).map(drop)),
+            Output::Static(_, src) => replace_file(dest, |tmp| copy_new(src, tmp)),
         }
     }
 }
@@ -226,14 +231,15 @@ impl Output {
 /// object (an asset the last build linked there): it would fail on the
 /// object's read-only mode, or — if someone made it writable — corrupt the
 /// cache.
-fn replace_file(dest: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    let dir = dest.parent().unwrap_or(Path::new("."));
-    let tmp = crate::cache::temp_path(dir);
-    let result = fill(&tmp).and_then(|()| fs::rename(&tmp, dest));
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+fn replace_file(dest: &Path, fill: impl FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+    crate::cache::replace_via_temp(dest, fill)
+}
+
+/// Copy `src` into a new file at `dest`. Not `fs::copy`, which would
+/// truncate an existing `dest` and copy `src`'s mode (an object's
+/// read-only one).
+fn copy_new(src: &Path, dest: &Path) -> io::Result<()> {
+    io::copy(&mut fs::File::open(src)?, &mut create_new(dest)?).map(drop)
 }
 
 /// Whether `a` and `b` are the same file (`b` is already a hard link to `a`).
