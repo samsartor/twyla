@@ -202,7 +202,7 @@ impl Resolver {
             building: DepRecorder::new(),
             building_batch: Vec::new(),
             packages: crate::render::system_packages(ctx),
-            cache: Cache::new(ctx.cache_dir.clone()),
+            cache: Cache::new(&ctx.root, ctx.cache_dir.clone()),
             stats: ResolverStats::default(),
             #[cfg(test)]
             inject_build_panic: false,

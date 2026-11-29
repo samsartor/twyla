@@ -23,7 +23,7 @@
 //! [revalidate](ledger::revalidate) against the disk — the same check the
 //! dev server applies between rebuilds, so changes made while no twyla was
 //! watching are caught. Anything unexpected (an unparseable file, another
-//! [`FORMAT_VERSION`] or twyla version, a different spec under the same key,
+//! [`FORMAT_VERSION`], twyla version or project root, a different spec under the same key,
 //! a missing object) is a miss: the spec is rebuilt and its entry
 //! overwritten. Failed builds aren't stored.
 //!
@@ -67,6 +67,10 @@ const TWYLA_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct Cache {
     /// The cache root, `<root>/.twyla/cache`.
     dir: PathBuf,
+    /// The project root. Entries record it: their deps (and verbatim
+    /// copies) are absolute paths into it, so an entry carried into another
+    /// checkout along with `.twyla` would validate against the wrong files.
+    root: PathBuf,
     /// Set once the cache dir (and `.twyla/.gitignore`) exist.
     ready: OnceLock<()>,
 }
@@ -84,9 +88,10 @@ pub struct Loaded {
 }
 
 impl Cache {
-    pub fn new(cache_dir: PathBuf) -> Self {
+    pub fn new(root: &Path, cache_dir: PathBuf) -> Self {
         Self {
             dir: cache_dir,
+            root: root.to_path_buf(),
             ready: OnceLock::new(),
         }
     }
@@ -206,7 +211,7 @@ impl Cache {
     }
 
     /// The stored build of `key`'s spec, if there is one and it still holds: same
-    /// format and twyla version, same spec, every object present, and every
+    /// format and twyla version, same project root, same spec, every object present, and every
     /// dep still valid. Never for an [unstable](AssetSpec::is_stable) spec,
     /// whose entry another run wrote for a different spec.
     ///
@@ -218,7 +223,10 @@ impl Cache {
         }
         let path = self.entry_path(key);
         let mut entry: Entry = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
-        if entry.format != FORMAT_VERSION || entry.twyla != TWYLA_VERSION || entry.spec != key.json
+        if entry.format != FORMAT_VERSION
+            || entry.twyla != TWYLA_VERSION
+            || entry.root != self.root
+            || entry.spec != key.json
         {
             return None;
         }
@@ -270,6 +278,7 @@ impl Cache {
         let entry = Entry {
             format: FORMAT_VERSION,
             twyla: TWYLA_VERSION.into(),
+            root: self.root.clone(),
             spec: key.json.clone(),
             built: stored,
             deps: deps.to_vec(),
@@ -375,6 +384,8 @@ fn warning_text(diag: &SourceDiagnostic) -> String {
 struct Entry {
     format: u32,
     twyla: String,
+    /// The project root the entry's paths point into (see [`Cache::root`]).
+    root: PathBuf,
     /// The spec, as [`SpecKey::json`].
     spec: serde_json::Value,
     built: StoredBuilt,
