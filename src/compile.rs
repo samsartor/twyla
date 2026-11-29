@@ -76,7 +76,7 @@ pub fn compile_bundle(
     // Bound the `asset.js` group cache, whether or not the compile succeeded.
     resolver.prune_js_groups(output.is_ok());
     if output.is_ok() {
-        resolver.sweep_unstable_entries();
+        resolver.tidy_cache();
     }
     Warned {
         output,

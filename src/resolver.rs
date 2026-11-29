@@ -377,9 +377,8 @@ impl Resolver {
                         asset.deps = deps;
                         asset.warnings = warnings;
                         asset.diag_sources = diag_sources;
-                        let live = |sha: &[u8; 32]| self.uses_object(sha);
                         self.cache
-                            .save(&key, &asset.built, &asset.deps, &asset.warnings, live);
+                            .save(&key, &asset.built, &asset.deps, &asset.warnings);
                         self.assets.insert_overwrite(Arc::new(asset));
                     }
                     Err(errors) => {
@@ -508,31 +507,38 @@ impl Resolver {
         self.js_groups.len()
     }
 
-    /// Whether an asset (or `asset.js` group build) in memory has the object
-    /// `sha` as its output or a companion: what the on-disk cache must not
-    /// delete.
-    fn uses_object(&self, sha: &[u8; 32]) -> bool {
-        self.assets.iter().any(|a| uses_object(&a.built, sha))
-            || self.js_groups.values().any(|g| {
-                g.result
-                    .iter()
-                    .flatten()
-                    .any(|built| uses_object(built, sha))
-            })
+    /// Every object an asset (or `asset.js` group build) in memory has as
+    /// its output or a companion: what the on-disk cache must not delete.
+    fn live_objects(&self) -> HashSet<[u8; 32]> {
+        let groups = self
+            .js_groups
+            .values()
+            .flat_map(|g| g.result.iter().flatten());
+        let mut live = HashSet::new();
+        for built in self.assets.iter().map(|a| &a.built).chain(groups) {
+            let companions = built.companions.iter().map(|c| (&c.emit, c.sha256));
+            for (emit, sha) in std::iter::once((&built.emit, built.sha256)).chain(companions) {
+                if matches!(emit, Emit::Object(_)) {
+                    live.insert(sha);
+                }
+            }
+        }
+        live
     }
 
-    /// Delete the on-disk entries of unstable specs this resolver doesn't
-    /// hold (see [`Cache::sweep_unstable`]). Called after every successful
+    /// Tidy the on-disk cache: delete this run's entries for unstable specs
+    /// it no longer holds ([`Cache::sweep_unstable`]), then the objects
+    /// nothing refers to ([`Cache::collect`]). Called after every successful
     /// compile.
-    pub fn sweep_unstable_entries(&self) {
+    pub fn tidy_cache(&self) {
         let keep = self
             .assets
             .iter()
             .filter(|asset| !asset.spec.is_stable())
             .map(|asset| SpecKey::new(&asset.spec).hex)
             .collect();
-        self.cache
-            .sweep_unstable(&keep, |sha| self.uses_object(sha));
+        self.cache.sweep_unstable(&keep);
+        self.cache.collect(&self.live_objects());
     }
 
     /// Drop every cached `asset.js` group that neither this compile nor the
@@ -1005,15 +1011,6 @@ enum Fetched {
         warnings: Vec<SourceDiagnostic>,
         diag_sources: Vec<Source>,
     },
-}
-
-/// Whether `built`'s output, or one of its companions, is the object `sha`.
-fn uses_object(built: &Built, sha: &[u8; 32]) -> bool {
-    matches!(built.emit, Emit::Object(_)) && built.sha256 == *sha
-        || built
-            .companions
-            .iter()
-            .any(|c| matches!(c.emit, Emit::Object(_)) && c.sha256 == *sha)
 }
 
 /// A [`Built`] as a [`ResolvedAsset`]: adds the default output path and URL.
