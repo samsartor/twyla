@@ -301,6 +301,27 @@ fn build_links_objects_and_rebuilds_over_them() {
     assert!(litter.is_empty(), "{litter:?}");
 }
 
+/// A file already at a temporary name (a crashed run's, or a site output
+/// that looks like one) is skipped for another name, never truncated or
+/// deleted.
+#[test]
+fn replace_via_temp_never_clobbers_a_taken_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.txt");
+    let mut squatted = None;
+    super::replace_via_temp(&dest, |tmp| {
+        if squatted.is_none() {
+            std::fs::write(tmp, "not ours").unwrap();
+            squatted = Some(tmp.to_path_buf());
+        }
+        super::create_new(tmp)?.write_all(b"ours")
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "ours");
+    let squatted = squatted.unwrap();
+    assert_eq!(std::fs::read_to_string(&squatted).unwrap(), "not ours");
+}
+
 // ---------------------------------------------------------------------------
 // Persistent entries
 // ---------------------------------------------------------------------------
