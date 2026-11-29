@@ -68,7 +68,8 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode};
 
 /// What was observed at one path. Compared by [`Stamp::matches_now`] against a
 /// fresh observation to decide whether the path changed since.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Stamp {
     /// The path didn't exist (or couldn't be stat'ed — the watcher treats
     /// both the same way, by polling `exists()`).
@@ -132,7 +133,10 @@ pub enum Stamp {
 
 /// What a path is, as far as a listing or an existence probe records it.
 /// Follows symlinks (like the compile, and like the content scan).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
 pub enum EntryKind {
     /// A regular file.
     File,

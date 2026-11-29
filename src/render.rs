@@ -8,6 +8,7 @@
 //! compile once, and drop it.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::{fmt, fs, io};
@@ -35,6 +36,7 @@ use typst_kit::packages::{FsPackages, SystemPackages, UniversePackages};
 use typst_library::Feature;
 
 use crate::asset::ResolvedAsset;
+use crate::cache::create_new;
 use crate::compile::CompiledBundle;
 use crate::document::ResolvedDocument;
 use crate::ledger::{self, Dep};
@@ -115,34 +117,61 @@ pub struct OutputDoc {
 /// output writing and HTTP serving, but the asset's fingerprint was hashed
 /// from an earlier read. A source replaced in between publishes new bytes
 /// under the old fingerprint (serve can hit this even after a successful
-/// build, while the next rebuild is pending). The planned content-addressed
-/// cache fixes it: builds stream into an immutable snapshot while hashing,
-/// and every consumer reads the snapshot. (`Bytes` residency in the warm
-/// resolver goes away with it too.)
+/// build, while the next rebuild is pending). Snapshotting `asset.file`
+/// sources into the [object store](crate::cache::Cache) while hashing
+/// would fix it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Emit {
+    /// Output a build just produced, held in memory until the resolver files
+    /// it in the object store ([`Cache::absorb`](crate::cache::Cache::absorb)).
+    /// Only outlives that if the store can't be written.
     Bytes(Bytes),
+    /// An immutable, content-addressed file in the object store.
+    Object(PathBuf),
+    /// A project file emitted verbatim (`asset.file`), read from its source.
     Copy(PathBuf),
 }
 
 impl Emit {
-    /// Write this output to `dest` — `fs::write` for in-memory bytes, a
-    /// stream `fs::copy` for the path-backed variants.
+    /// Write this output to `dest`, replacing whatever is there (see
+    /// [`replace_file`]). A stored object is hard-linked into place when the
+    /// output dir is on the cache's filesystem — no copy at all — and
+    /// copied otherwise (and always on Windows); in-memory bytes are written; a verbatim project
+    /// file is copied.
     pub(crate) fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
-            Emit::Bytes(bytes) => fs::write(dest, bytes),
-            Emit::Copy(src) => fs::copy(src, dest).map(drop),
+            Emit::Bytes(bytes) => replace_file(dest, |tmp| create_new(tmp)?.write_all(bytes)),
+            Emit::Object(src) => {
+                if same_file(src, dest) {
+                    return Ok(());
+                }
+                // Windows can't rename over a read-only file, and a link
+                // would share the object's read-only flag, so the next
+                // build couldn't replace the output. Copy instead.
+                if cfg!(windows) {
+                    return replace_file(dest, |tmp| copy_new(src, tmp));
+                }
+                replace_file(dest, |tmp| {
+                    fs::hard_link(src, tmp).or_else(|err| {
+                        if err.kind() == io::ErrorKind::AlreadyExists {
+                            return Err(err);
+                        }
+                        // Another filesystem (or one without hard links).
+                        copy_new(src, tmp)
+                    })
+                })
+            }
+            Emit::Copy(src) => replace_file(dest, |tmp| copy_new(src, tmp)),
         }
     }
 
-    /// The output bytes — the in-memory buffer, or a fresh read of the
-    /// path-backed source. Backs `asset.*().read()`; once a content-addressed
-    /// cache lands this reads the cache file uniformly. Not held in RAM for the
-    /// `Copy` case, so reading a large asset is pay-as-you-go.
+    /// The output bytes — the in-memory buffer, or a fresh read of the file.
+    /// Backs `asset.*().read()`. Not held in RAM for the path-backed
+    /// variants, so reading a large asset is pay-as-you-go.
     pub(crate) fn read(&self) -> io::Result<Bytes> {
         match self {
             Emit::Bytes(bytes) => Ok(bytes.clone()),
-            Emit::Copy(src) => Ok(Bytes::new(fs::read(src)?)),
+            Emit::Object(src) | Emit::Copy(src) => Ok(Bytes::new(fs::read(src)?)),
         }
     }
 }
@@ -187,16 +216,51 @@ impl Output {
         }
     }
 
-    /// Write this output to `dest`: page HTML and transformed asset bytes go
-    /// through `fs::write`; path-backed assets and static files stream-copy.
+    /// Write this output to `dest`, replacing whatever is there: page HTML
+    /// is written, assets are linked from the cache (see [`Emit::write_to`]),
+    /// static files are copied.
     pub fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
-            Output::Doc(d) => fs::write(dest, &d.html),
+            Output::Doc(d) => {
+                replace_file(dest, |tmp| create_new(tmp)?.write_all(d.html.as_bytes()))
+            }
             Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
             Output::Companion { emit, .. } => emit.write_to(dest),
-            Output::Static(_, src) => fs::copy(src, dest).map(drop),
+            Output::Static(_, src) => replace_file(dest, |tmp| copy_new(src, tmp)),
         }
     }
+}
+
+/// Replace `dest` without ever opening the existing file for writing: `fill`
+/// creates a temporary file next to it, which is then renamed over `dest`.
+/// Writing in place would be wrong whenever `dest` is a hard link to a cache
+/// object (an asset the last build linked there): it would fail on the
+/// object's read-only mode, or — if someone made it writable — corrupt the
+/// cache.
+fn replace_file(dest: &Path, fill: impl FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
+    crate::cache::replace_via_temp(dest, fill)
+}
+
+/// Copy `src` into a new file at `dest`. Not `fs::copy`, which would
+/// truncate an existing `dest` and copy `src`'s mode (an object's
+/// read-only one).
+fn copy_new(src: &Path, dest: &Path) -> io::Result<()> {
+    io::copy(&mut fs::File::open(src)?, &mut create_new(dest)?).map(drop)
+}
+
+/// Whether `a` and `b` are the same file (`b` is already a hard link to `a`).
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    false
 }
 
 impl IdHashItem for Output {

@@ -223,8 +223,33 @@ impl PartialEq for TypstInput {
     }
 }
 
+/// A file serializes as its stable id. Inline content has no stable
+/// serialization (its typst hash covers vtable addresses and interned
+/// spans), so it serializes as an explicit placeholder carrying that
+/// process-local hash: enough to keep distinct contents' cache entries apart
+/// within one run, never meaningful in another. Such a spec is
+/// [unstable](super::AssetSpec::is_stable), and the cache never loads one
+/// back.
+impl serde::Serialize for TypstInput {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(1))?;
+        match self {
+            Self::File(id) => map.serialize_entry("file", &super::StableFileId(*id))?,
+            Self::Content(content) => map.serialize_entry(
+                "content",
+                &serde_json::json!({
+                    "unstable-hash": format!("{:032x}", typst_utils::hash128(content)),
+                }),
+            )?,
+        }
+        map.end()
+    }
+}
+
 /// Output format for a compiled typst asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Format {
     /// Scalable vector graphics (pages laid out, merged into one SVG).
     Svg,

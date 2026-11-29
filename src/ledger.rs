@@ -35,7 +35,8 @@ use sha2::{Digest, Sha256};
 use crate::watch::Stamp;
 
 /// How a build touched a path. Decides what [`revalidate`] compares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum DepKind {
     /// The build consumed the file's contents (or tried to). Valid while the
     /// contents are the same — checked by stamp, then by hash.
@@ -56,8 +57,9 @@ pub enum DepKind {
     Stat,
 }
 
-/// One recorded access. See the module docs.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// One recorded access. See the module docs. Plain data, so the
+/// [on-disk cache](crate::cache) stores it as is.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Dep {
     /// Absolute path, as accessed (not canonicalized: a symlink and its target
     /// are different dependencies, like they are to the build).
@@ -78,12 +80,58 @@ pub struct Dep {
     /// `IsADirectory`, …). Kept for diagnosis; validity is decided by the
     /// stamp (see [`revalidate`]), except that a [transient](is_transient)
     /// error is never valid.
+    #[serde(with = "error_kind")]
     pub error: Option<io::ErrorKind>,
     /// Wall-clock time just before the stamp was taken. A file changed
     /// within the timestamp granularity of this may be rewritten without its
     /// stamp changing, so its stamp alone can't vouch for it — see
     /// [`Dep::is_racy`].
     pub observed_at: SystemTime,
+}
+
+/// [`Dep::error`] as its `Debug` name (`"NotFound"`). `io::ErrorKind` has no
+/// serde support, and its set of kinds grows; a name this build doesn't know
+/// reads back as `Other`. That's only diagnostic detail: the one kind
+/// validity depends on, a [transient](is_transient) error, is never written
+/// (the cache doesn't store entries that have one).
+mod error_kind {
+    use std::io::ErrorKind;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(kind: &Option<ErrorKind>, s: S) -> Result<S::Ok, S::Error> {
+        match kind {
+            Some(kind) => s.serialize_some(&format!("{kind:?}")),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ErrorKind>, D::Error> {
+        use ErrorKind::*;
+        let Some(name) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        let known = [
+            NotFound,
+            PermissionDenied,
+            AlreadyExists,
+            InvalidInput,
+            InvalidData,
+            UnexpectedEof,
+            NotADirectory,
+            IsADirectory,
+            DirectoryNotEmpty,
+            ReadOnlyFilesystem,
+            InvalidFilename,
+            Unsupported,
+        ];
+        Ok(Some(
+            known
+                .into_iter()
+                .find(|kind| format!("{kind:?}") == name)
+                .unwrap_or(Other),
+        ))
+    }
 }
 
 /// How close a file's change time may be to the observation time before

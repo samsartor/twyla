@@ -44,6 +44,9 @@ pub struct TwylaContext {
     /// default, `$XDG_DATA_HOME/typst/packages` or its platform equivalent.
     /// See [`crate::render::system_packages`].
     pub package_dir: Option<PathBuf>,
+    /// The on-disk asset cache ([`crate::cache`]):
+    /// `<root>/.twyla/cache` by default.
+    pub cache_dir: PathBuf,
 }
 
 /// Build a document's public URL from the site `base_url` and its bundle output
@@ -96,6 +99,7 @@ impl TwylaContext {
             .map_err(|e| format!("cannot canonicalize root {}: {e}", root.display()))?;
         let base_url = base_url.map(|s| s.trim_end_matches('/').to_string());
         Ok(Self {
+            cache_dir: root.join(".twyla").join("cache"),
             root,
             base_url,
             reflect: false,
@@ -110,8 +114,10 @@ impl TwylaContext {
     /// returned value when a test needs it.
     #[cfg(test)]
     pub(crate) fn stub(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
         Self {
-            root: root.into(),
+            cache_dir: root.join(".twyla").join("cache"),
+            root,
             base_url: None,
             reflect: false,
             test_examples: false,

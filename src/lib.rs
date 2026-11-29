@@ -12,9 +12,11 @@
 //! - [`session`] — the dev server's persistent rebuild step + watch set.
 //! - [`watch`] — the dev server's file watcher (path-aware, race-checked).
 //! - [`ledger`] — what each build read from disk, recorded at access time.
+//! - [`cache`] — the on-disk asset cache under `.twyla/cache`.
 
 pub mod asset;
 pub mod build;
+pub mod cache;
 pub mod compile;
 pub mod content;
 pub mod convert;
