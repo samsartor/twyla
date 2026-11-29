@@ -136,7 +136,7 @@ impl Emit {
     /// Write this output to `dest`, replacing whatever is there (see
     /// [`replace_file`]). A stored object is hard-linked into place when the
     /// output dir is on the cache's filesystem — no copy at all — and
-    /// copied otherwise; in-memory bytes are written; a verbatim project
+    /// copied otherwise (and always on Windows); in-memory bytes are written; a verbatim project
     /// file is copied.
     pub(crate) fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
@@ -144,6 +144,12 @@ impl Emit {
             Emit::Object(src) => {
                 if same_file(src, dest) {
                     return Ok(());
+                }
+                // Windows can't rename over a read-only file, and a link
+                // would share the object's read-only flag, so the next
+                // build couldn't replace the output. Copy instead.
+                if cfg!(windows) {
+                    return replace_file(dest, |tmp| copy_new(src, tmp));
                 }
                 replace_file(dest, |tmp| {
                     fs::hard_link(src, tmp).or_else(|err| {
