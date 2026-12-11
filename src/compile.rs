@@ -615,6 +615,43 @@ fn hinted_error(span: Span, err: HintedString) -> EcoVec<SourceDiagnostic> {
     eco_vec![diag]
 }
 
+/// Whether a page's realized top-level children are exactly one `<html>`
+/// element: the page supplies its own document root (a template), so typst
+/// won't wrap it in its default one. Mirrors typst-html's `finalize_dom`.
+fn has_html_root(children: &[(&Content, StyleChain)]) -> bool {
+    let mut elems = children
+        .iter()
+        .filter(|(c, _)| !c.is::<typst_library::introspection::TagElem>());
+    matches!(
+        (elems.next(), elems.next()),
+        (Some((c, _)), None)
+            if c.to_packed::<typst_html::HtmlElem>()
+                .is_some_and(|e| e.tag == typst_html::tag::html)
+    )
+}
+
+/// Whether `body`, realized as its own document, supplies its own `<html>`
+/// root (see [`has_html_root`]). Used for inline documents, whose bodies
+/// aren't realized by the metadata harvest.
+pub(crate) fn realizes_own_root(engine: &mut Engine, body: &Content) -> SourceResult<bool> {
+    let base = StyleChain::new(&engine.library.styles);
+    let target = TargetElem::target.set(Target::Bundle).wrap();
+    let styles = base.chain(&target);
+    let style_map = styles.to_map().outside();
+    let styles = StyleChain::new(&style_map);
+    let arenas = Arenas::default();
+    let mut info = DocumentInfo::default();
+    let children = (engine.library.routines.realize)(
+        RealizationKind::Document { info: &mut info },
+        engine,
+        &mut Locator::root().split(),
+        &arenas,
+        body,
+        styles,
+    )?;
+    Ok(has_html_root(&children))
+}
+
 /// Harvest each page's twyla `document` fields from its body's resolved style
 /// chain.
 fn harvest_metadata(
@@ -692,6 +729,7 @@ fn harvest_metadata(
             .unwrap_or_else(|| EcoString::from(ctx.default_kind(id.vpath().get_with_slash()))),
         extra,
         draft,
+        own_root: redirect.is_some() && has_html_root(&children),
         redirect,
         redirect_status,
         body,
@@ -728,6 +766,13 @@ fn harvest_metadata(
 fn build_content(files: &[ResolvedDocument], resolver: &Resolver) -> Content {
     let mut bodies = Vec::new();
     for doc in files {
+        // A redirecting page without a template of its own renders the default
+        // redirect page, which carries none of the body's `#set document(..)`
+        // rules: re-apply all of its metadata, as for a discovered document.
+        if let Some(page) = default_redirect_page(doc) {
+            bodies.push(page);
+            continue;
+        }
         // Re-apply the *derived* output onto the page body so the page can read
         // it back (`#context document.output`). Without this the page sees only
         // the `auto` default — the derivation happens Rust-side in
@@ -760,6 +805,35 @@ fn build_content(files: &[ResolvedDocument], resolver: &Resolver) -> Content {
 /// the body as a style map so `#context document.*` resolves inside it exactly
 /// as on a full-file page.
 fn discovered_sibling(doc: &ResolvedDocument) -> Content {
+    if let Some(page) = default_redirect_page(doc) {
+        return page;
+    }
+    wrap_document(
+        &doc.output,
+        doc.body.clone().styled_with_map(metadata_styles(doc)),
+    )
+}
+
+/// Twyla's default template for a redirecting page: when `doc` redirects and
+/// its body has no `<html>` root of its own (so typst would wrap it in its
+/// default page), it renders [`crate::redirect::page`] instead. The body is
+/// not rendered. A page *with* a template is left alone: the template decides
+/// (`redirect-head()` / `redirect-page()`), and [`crate::lint`] checks it.
+fn default_redirect_page(doc: &ResolvedDocument) -> Option<Content> {
+    let target = doc.redirect.as_ref()?;
+    if doc.own_root {
+        return None;
+    }
+    let page = crate::redirect::page(&target.0, doc.title.as_ref());
+    Some(wrap_document(
+        &doc.output,
+        page.styled_with_map(metadata_styles(doc)),
+    ))
+}
+
+/// Every twyla `document` field of `doc` as a style map, so `#context
+/// document.*` reads them back on a body that doesn't set them itself.
+fn metadata_styles(doc: &ResolvedDocument) -> Styles {
     let mut styles = Styles::new();
     // Shown in root-absolute form (user-presentation boundary); routing and
     // child-anchor resolution tolerate / strip the leading slash. See
@@ -776,7 +850,7 @@ fn discovered_sibling(doc: &ResolvedDocument) -> Content {
     styles.set(TwylaDocument::draft, doc.draft);
     styles.set(TwylaDocument::redirect, doc.redirect.clone());
     styles.set(TwylaDocument::redirect_status, doc.redirect_status);
-    wrap_document(&doc.output, doc.body.clone().styled_with_map(styles))
+    styles
 }
 
 /// Wrap one page body in the native [`DocumentElem`] that typst-bundle routes to

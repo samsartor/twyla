@@ -101,7 +101,9 @@ A page can also stand in for content hosted elsewhere. With `redirect` set, it s
 )
 ```
 
-Twyla writes a small redirect page (meta refresh plus canonical link) to the page's URL, so any host works, and collects every redirect into a `_redirects` file at the output root, which Cloudflare Pages and Netlify turn into real HTTP redirects (`twyla serve` does too). If your `static/` already has a `_redirects`, your rules are kept first and Twyla's are appended. Listings can link straight to `doc.redirect` when it isn't `none`.
+Twyla collects every redirect into a `_redirects` file at the output root, which Cloudflare Pages and Netlify turn into real HTTP redirects (`twyla serve` does too). If your `static/` already has a `_redirects`, your rules are kept first and Twyla's are appended. Listings can link straight to `doc.redirect` when it isn't `none`.
+
+The page itself is still rendered by your template, so hosts without `_redirects` support need a client-side redirect in its HTML. Add `#redirect-head()` inside your template's `<head>`: on a redirecting page it adds a meta refresh, a canonical link and a `noindex` tag, and on any other page it adds nothing. Alternatively, render `#redirect-page()`, a complete minimal redirect page. A page without a template of its own gets `redirect-page()` automatically. Twyla warns at build time when a redirecting page's HTML is missing the refresh or canonical tag.
 
 For the purpose of theming you can also add a SCSS file and [some HTML](https://typst.app/docs/reference/html):
 

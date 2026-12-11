@@ -595,14 +595,24 @@ impl RenderWorld {
             let Some(Output::Doc(out)) = out.as_deref_mut() else {
                 panic!("missing document in bundle with path {}", &doc.output);
             };
-            // A redirecting page ships a redirect stub, not its rendered
-            // template: the body may still have rendered (it's compiled with
-            // the rest of the bundle), but nobody should land on it.
-            if let Some(target) = &doc.redirect {
-                out.html = redirect_stub(&target.0, doc.title.as_ref());
-            }
             out.meta = Some(doc);
         }
+
+        // Lint every page's final HTML. Warnings only: a lint never fails
+        // the build.
+        let lint_warnings: Vec<SourceDiagnostic> = all
+            .iter()
+            .filter_map(|out| match out {
+                Output::Doc(d) => d.meta.as_ref().map(|meta| (d, meta)),
+                _ => None,
+            })
+            .flat_map(|(d, meta)| {
+                let page = crate::lint::Page::new(&d.output_path, &d.html, meta);
+                crate::lint::lint_page(&page, crate::lint::page_span(&diag_world, meta))
+            })
+            .collect();
+        self.progress
+            .suspend(|| emit_warnings(&diag_world, &lint_warnings));
 
         for (path, asset) in assets {
             let companions = asset.built.companions.clone();
@@ -657,48 +667,6 @@ impl RenderWorld {
 /// [`redirect`](crate::document::TwylaDocument::redirect), in the
 /// `/from to status` format Cloudflare Pages and Netlify read.
 pub const REDIRECTS_PATH: &str = "_redirects";
-
-/// The page written in place of a redirecting document's rendered body: an
-/// instant `<meta http-equiv="refresh">`, a canonical link for crawlers, and a
-/// plain link for anyone whose browser doesn't follow the refresh.
-pub fn redirect_stub(target: &str, title: Option<&typst::foundations::Content>) -> String {
-    let url = escape_attr(target);
-    let title = match title {
-        Some(title) => escape_attr(&title.plain_text()),
-        None => format!("Redirecting to {url}"),
-    };
-    format!(
-        "<!DOCTYPE html>\n\
-         <html>\n\
-         <head>\n\
-         <meta charset=\"utf-8\">\n\
-         <title>{title}</title>\n\
-         <meta name=\"robots\" content=\"noindex\">\n\
-         <link rel=\"canonical\" href=\"{url}\">\n\
-         <meta http-equiv=\"refresh\" content=\"0; url={url}\">\n\
-         </head>\n\
-         <body>\n\
-         <p>This page has moved to <a href=\"{url}\">{url}</a>.</p>\n\
-         </body>\n\
-         </html>\n"
-    )
-}
-
-/// Escape text for an HTML attribute value (double-quoted) or text node.
-fn escape_attr(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
 
 /// The URL paths a page at bundle `output` is reachable at, for `_redirects`:
 /// `blog/post/index.html` → `/blog/post/` and `/blog/post`; `index.html` → `/`;
@@ -824,6 +792,7 @@ pub fn install_stdlib(library: &mut Library, reflect: bool, test_examples: bool)
     crate::document::install(global);
     crate::asset::install(global);
     crate::content::install(global);
+    crate::redirect::install(global);
     if reflect {
         crate::reflect::install(global);
     }

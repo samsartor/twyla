@@ -767,8 +767,8 @@ impl Response {
             location: None,
         }
     }
-    /// A real HTTP redirect to `location`, with `body` (the page's redirect
-    /// stub) for clients that show it anyway.
+    /// A real HTTP redirect to `location`, with `body` (the page's own
+    /// rendered HTML) for clients that show it anyway.
     fn redirect(status: u16, location: &str, body: String) -> Self {
         Self {
             location: Some(location.to_string()),
@@ -1121,6 +1121,7 @@ mod tests {
             ("/pointx/", 302, "https://pointx-paper.github.io/?a=1&b=2"),
             ("/pointx", 302, "https://pointx-paper.github.io/?a=1&b=2"),
             ("/moved/", 301, "/pointx/"),
+            ("/templated/", 308, "/plain/"),
         ] {
             let r = dispatch(&state, path);
             assert_eq!(r.status, status, "{path}");

@@ -107,9 +107,14 @@ pub struct TwylaDocument {
     ///
     /// For a redirecting page twyla:
     ///
-    /// - writes a small redirect stub (`<meta http-equiv="refresh">`, a
-    ///   canonical link and a fallback link) to the page's output instead of
-    ///   the rendered body, so any static host follows it;
+    /// - renders the page's template as usual. A template should put
+    ///   [`redirect-head`] in its `<head>` (an instant
+    ///   `<meta http-equiv="refresh">`, a canonical link and `noindex`), or
+    ///   render [`redirect-page`] instead, so any static host follows the
+    ///   redirect; twyla warns about a redirecting page whose HTML lacks the
+    ///   refresh or canonical tag. A page *without* a template (its body
+    ///   doesn't produce its own `<html>` root) renders `redirect-page` by
+    ///   default, and its body is not rendered;
     /// - adds a rule to `_redirects` at the output root (the format Cloudflare
     ///   Pages and Netlify read) so those hosts answer with a real HTTP
     ///   redirect. A `static/_redirects` you supply is kept, with twyla's rules
@@ -209,9 +214,13 @@ pub fn request(
         draft: elem.draft.get(styles),
         redirect: elem.redirect.get_cloned(styles),
         redirect_status: elem.redirect_status.get(styles),
+        own_root: false,
         body: elem.body.clone(),
         source: elem.span().id(),
     };
+    if doc.redirect.is_some() {
+        doc.own_root = crate::compile::realizes_own_root(engine, &doc.body)?;
+    }
 
     let policy = elem.output.get_cloned(styles);
     let raw = match policy {
@@ -364,6 +373,12 @@ pub struct ResolvedDocument {
     pub redirect: Option<Redirect>,
     /// The redirect's HTTP status; meaningless when `redirect` is `None`.
     pub redirect_status: RedirectStatus,
+    /// Whether `body` realizes to its own `<html>` root — i.e. the page has a
+    /// template of its own. A redirecting page without one renders twyla's
+    /// default redirect page ([`crate::redirect::page`]) instead of typst's
+    /// default `<html>` wrapper. Only computed for redirecting pages (`false`
+    /// otherwise), since it costs a realization.
+    pub own_root: bool,
     pub body: Content,
     /// The file this page came from — for the duplicate-output diagnostic.
     /// `None` for a document built from a detached span. Documents are

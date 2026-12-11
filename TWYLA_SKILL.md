@@ -92,10 +92,24 @@ Twyla registers these on top of stock Typst. This is your whole toolbox.
 #context document.title    // readable on this page inside #context
 ```
 
-A page with `redirect:` keeps its metadata and its `documents()` row, but
-ships a redirect stub (meta refresh + canonical link) instead of its rendered
-body, and gets a rule in `_redirects` at the output root (Cloudflare Pages /
-Netlify). A `static/_redirects` is kept, with twyla's rules appended after it.
+A page with `redirect:` keeps its metadata and its `documents()` row, and
+gets a rule in `_redirects` at the output root (Cloudflare Pages / Netlify). A
+`static/_redirects` is kept, with twyla's rules appended after it. The page's
+template still renders it; give the template's `<head>` one line so static
+hosts without `_redirects` follow it too:
+
+```typ
+html.head({
+  html.title(document.title)
+  redirect-head()   // meta refresh + canonical + noindex; nothing on other pages
+})
+```
+
+(Or render `redirect-page()`, a complete minimal redirect page, when
+`document.redirect != none`.) A page with no template of its own (no `<html>`
+root, e.g. an empty inline document) renders `redirect-page()` by default.
+Twyla warns (`redirect-refresh`, `redirect-canonical`) when a redirecting
+page's HTML has no refresh / canonical tag pointing at the target.
 Zola `aliases` aren't converted yet: recreate each as an inline
 `#document(output: "/old/path/index.html", redirect: "/new/")[]`.
 
