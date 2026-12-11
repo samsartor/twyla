@@ -18,6 +18,7 @@ use typst::introspection::{History, Introspect, Introspector, Location};
 use typst::syntax::{FileId, Span};
 
 use crate::project::{TwylaContext, present_output};
+use crate::redirect::{Redirect, RedirectStatus};
 
 /// Defines a page of the website.
 ///
@@ -99,6 +100,54 @@ pub struct TwylaDocument {
     #[default(false)]
     pub draft: bool,
 
+    /// Send visitors of this page somewhere else. The page still exists as far
+    /// as the site is concerned — it keeps its `title`, `date`, `kind`, `extra`
+    /// and its row in [`documents`] — but its URL redirects to this target:
+    /// an absolute URL with a scheme and host (`"https://example.org/project"`)
+    /// or a root-relative path (`"/new-home/"`). Relative targets (`"next"`)
+    /// and targets with whitespace or control characters are rejected. The
+    /// target is normalized once (percent-encoded, `.`/`..` resolved, a bare
+    /// host gains its `/`), and that form is what `document.redirect` reads
+    /// back.
+    ///
+    /// For a redirecting page twyla:
+    ///
+    /// - renders the page with the site's own templates, exactly like any
+    ///   other page. Twyla never adds markup to it. So that static hosts
+    ///   without `_redirects` support still follow it, the template's
+    ///   `<head>` should carry, when `document.redirect != none`,
+    ///   `<meta http-equiv="refresh" content="0; url=TARGET">`,
+    ///   `<link rel="canonical" href="TARGET">` and
+    ///   `<meta name="robots" content="noindex">`. Twyla warns
+    ///   (`redirect-refresh`, `redirect-canonical`) when the refresh or
+    ///   canonical tag is missing or points elsewhere;
+    /// - adds a rule to `_redirects` at the output root. On Cloudflare Pages
+    ///   that rule makes the URL answer with a real HTTP redirect. A
+    ///   `static/_redirects` you supply is kept, with twyla's rules appended
+    ///   after yours (the first matching rule wins, so yours take
+    ///   precedence). Other hosts read `_redirects` differently (Netlify, for
+    ///   one, serves an existing file over a non-forced rule and has no
+    ///   307), so there the page's own refresh tag does the redirecting;
+    /// - answers the page with a real redirect under `twyla serve`.
+    ///
+    /// Listings can link straight to the target via the `redirect` field of
+    /// the page's [`documents`] entry:
+    ///
+    /// ```typ
+    /// #set document(
+    ///   title: "Field Notes",
+    ///   kind: "post",
+    ///   redirect: "https://example.com/field-notes",
+    /// )
+    /// ```
+    pub redirect: Option<Redirect>,
+
+    /// The HTTP status of a [`redirect`]($document.redirect): `302` (temporary,
+    /// the default), `301` (permanent), `307` or `308` (the method-preserving
+    /// variants). Has no effect unless `redirect` is set.
+    #[default(RedirectStatus(302))]
+    pub redirect_status: RedirectStatus,
+
     /// The body of an _inline_ document. When `document` is called as a
     /// constructor — `#document(output: "x")[stuff]` — this carries `stuff`,
     /// which twyla hoists into its own bundle output (see [`crate::compile`]).
@@ -171,8 +220,11 @@ pub fn request(
             .unwrap_or_else(|| EcoString::from("page")),
         extra: elem.extra.get_cloned(styles),
         draft: elem.draft.get(styles),
+        redirect: elem.redirect.get_cloned(styles),
+        redirect_status: elem.redirect_status.get(styles),
         body: elem.body.clone(),
         source: elem.span().id(),
+        span: DeclSpan(elem.span()),
     };
 
     let policy = elem.output.get_cloned(styles);
@@ -288,6 +340,10 @@ pub struct ResolvedDocument {
     pub kind: EcoString,
     pub extra: Value,
     pub draft: bool,
+    /// Where this page redirects to, if anywhere ([`TwylaDocument::redirect`]).
+    pub redirect: Option<Redirect>,
+    /// The redirect's HTTP status; meaningless when `redirect` is `None`.
+    pub redirect_status: RedirectStatus,
     pub body: Content,
     /// The file this page came from — for the duplicate-output diagnostic.
     /// `None` for a document built from a detached span. Documents are
@@ -295,6 +351,27 @@ pub struct ResolvedDocument {
     /// `.typ` files are already typst dependencies, so no mtime tracking is
     /// needed here.
     pub source: Option<FileId>,
+    /// Where the document was declared, for diagnostics about it (e.g.
+    /// [`crate::lint`] warnings): an inline `#document(..)[..]`'s own span.
+    /// Detached for a file page, whose diagnostics point into `source`.
+    pub span: DeclSpan,
+}
+
+/// A [`ResolvedDocument::span`]: for diagnostics only, so it never makes two
+/// documents differ. Every `DeclSpan` equals every other and hashes to
+/// nothing, so the same document declared twice (shown and `.url()`ed) still
+/// dedups to one.
+#[derive(Clone, Copy, Debug)]
+pub struct DeclSpan(pub Span);
+
+impl PartialEq for DeclSpan {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Hash for DeclSpan {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 impl IdHashItem for ResolvedDocument {
@@ -324,6 +401,11 @@ impl ResolvedDocument {
             &self.body,
         )
             .hash(&mut hasher);
+        // Only hashed when set, so adding the field didn't change the
+        // fingerprint (and `auto` output path) of every existing document.
+        if let Some(redirect) = &self.redirect {
+            (redirect, self.redirect_status).hash(&mut hasher);
+        }
         EcoString::from(hex::encode(hasher.finalize()))
     }
 
@@ -345,6 +427,8 @@ impl ResolvedDocument {
         d.insert("draft".into(), self.draft.into_value());
         d.insert("kind".into(), self.kind.clone().into_value());
         d.insert("extra".into(), self.extra.clone());
+        d.insert("redirect".into(), self.redirect.clone().into_value());
+        d.insert("redirect-status".into(), self.redirect_status.into_value());
         d
     }
 }
@@ -499,7 +583,9 @@ impl Introspect for DocumentsArrayIntrospect {
 ///
 /// Returns an array with one dictionary per page, each carrying that page's
 /// `url` plus the metadata it set via `#set document(..)`:
-/// `url`, `title`, `date`, `description`, `kind`, `draft`, and `extra`.
+/// `url`, `title`, `date`, `description`, `kind`, `draft`, `extra`,
+/// `redirect` (the [`redirect`]($document.redirect) target, or `none`), and
+/// `redirect-status`.
 /// Access fields with ordinary dot syntax, e.g. `doc.title`.
 ///
 /// This is contextual — call it inside a `#context` block:
@@ -507,7 +593,8 @@ impl Introspect for DocumentsArrayIntrospect {
 /// ```typ
 /// #context for doc in documents() {
 ///   if doc.kind == "post" and not doc.draft [
-///     == #link(doc.url, doc.title)
+///     // A redirecting page links straight to its target.
+///     == #link(if doc.redirect != none { doc.redirect } else { doc.url }, doc.title)
 ///     #doc.date.display()
 ///
 ///     #doc.description

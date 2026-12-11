@@ -90,6 +90,28 @@ Before you get carried away, please include basic information like `title` and `
 
 Twyla’s [document](https://twyla.dev/reference#document) function supports a number of additional features, beyond what are available in normal Typst, including an `extra` field you can fill with whatever data you want.
 
+A page can also stand in for content hosted elsewhere. With `redirect` set, it still shows up in `documents()` (title, date, `extra` and all), but its URL sends visitors to the target:
+
+```typ
+#set document(
+  title: "Field Notes",
+  redirect: "https://example.com/field-notes/",
+  // redirect-status: 301,  // default 302; 301, 307 and 308 also allowed
+)
+```
+
+Twyla collects every redirect into a `_redirects` file at the output root. On Cloudflare Pages, those rules make the old URL answer with a real HTTP redirect (and `twyla serve` does the same locally). If your `static/` already has a `_redirects`, your rules are kept first and Twyla’s are appended. Listings can link straight to `doc.redirect` when it isn’t `none`. The target must be an absolute URL (`https://…`) or a root-relative path (`/…`).
+
+Other hosts read `_redirects` differently or not at all. Netlify, for example, serves the page’s own file in preference to a non-forced rule and has no 307. So the page itself, which your templates render like any other page, should redirect too. Twyla never adds markup to a page. Instead, it warns at build time when a redirecting page’s HTML lacks these tags, which belong in your template’s `<head>`:
+
+```typ
+if document.redirect != none {
+  html.meta(http-equiv: "refresh", content: "0; url=" + document.redirect)
+  html.link(rel: "canonical", href: document.redirect)
+  html.meta(name: "robots", content: "noindex")
+}
+```
+
 For the purpose of theming you can also add a SCSS file and [some HTML](https://typst.app/docs/reference/html):
 
 ```tree

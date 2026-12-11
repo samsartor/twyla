@@ -5464,6 +5464,7 @@ dependencies = [
  "owo-colors",
  "oxc",
  "oxc_resolver",
+ "percent-encoding",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "rayon",
@@ -5494,6 +5495,7 @@ dependencies = [
  "typst-timing",
  "typst-utils",
  "unscanny",
+ "url",
  "webp",
 ]
 

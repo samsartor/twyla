@@ -163,6 +163,12 @@ pub enum Output {
         sha256: [u8; 32],
     },
     Static(String, PathBuf),
+    /// A file twyla generates from the whole site rather than from one page or
+    /// asset — today only `_redirects` (see [`crate::redirect::REDIRECTS_PATH`]).
+    Generated {
+        path: String,
+        bytes: Bytes,
+    },
 }
 
 impl Output {
@@ -174,6 +180,7 @@ impl Output {
             Output::Asset { path, .. } => path,
             Output::Companion { path, .. } => path,
             Output::Static(f, _) => f,
+            Output::Generated { path, .. } => path,
         }
     }
 
@@ -183,7 +190,7 @@ impl Output {
         match self {
             Output::Asset { asset, .. } => Some(asset.built.sha256),
             Output::Companion { sha256, .. } => Some(*sha256),
-            Output::Doc(_) | Output::Static(..) => None,
+            Output::Doc(_) | Output::Static(..) | Output::Generated { .. } => None,
         }
     }
 
@@ -195,6 +202,7 @@ impl Output {
             Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
             Output::Companion { emit, .. } => emit.write_to(dest),
             Output::Static(_, src) => fs::copy(src, dest).map(drop),
+            Output::Generated { bytes, .. } => fs::write(dest, bytes),
         }
     }
 }
@@ -590,6 +598,27 @@ impl RenderWorld {
             out.meta = Some(doc);
         }
 
+        // Lint every page's final HTML. Warnings only: a lint never fails
+        // the build. A warning's span is only looked up once a lint fires.
+        let lint_warnings: Vec<SourceDiagnostic> = all
+            .iter()
+            .filter_map(|out| match out {
+                Output::Doc(d) => d.meta.as_ref().map(|meta| (d, meta)),
+                _ => None,
+            })
+            .flat_map(|(d, meta)| {
+                let page = crate::lint::Page::new(
+                    &d.output_path,
+                    &d.html,
+                    meta,
+                    self.ctx.base_url.as_deref(),
+                );
+                crate::lint::lint_page(&page, || crate::lint::page_span(&diag_world, meta))
+            })
+            .collect();
+        self.progress
+            .suspend(|| emit_warnings(&diag_world, &lint_warnings));
+
         for (path, asset) in assets {
             let companions = asset.built.companions.clone();
             insert_built(&mut all, Output::Asset { path, asset })?;
@@ -626,6 +655,8 @@ impl RenderWorld {
             }
         }
 
+        add_redirects_file(&mut all, &diag_world)?;
+
         if all.is_empty() {
             return Err(plain_err(
                 "bundle produced no outputs",
@@ -635,6 +666,67 @@ impl RenderWorld {
 
         Ok(Outputs { all })
     }
+}
+
+/// Collect every redirecting page into one
+/// [`REDIRECTS_PATH`](crate::redirect::REDIRECTS_PATH) output (see
+/// [`crate::redirect::file_text`]). A `static/_redirects` is kept, verbatim
+/// and first, with twyla's rules appended after it: Cloudflare Pages applies
+/// the first matching rule, so hand-written rules win. With no redirecting
+/// page, a static `_redirects` ships untouched.
+fn add_redirects_file(all: &mut IdHashMap<Output>, world: &DiagWorld) -> Result<(), RenderError> {
+    use crate::redirect::{REDIRECTS_PATH, file_text, rules};
+
+    let mut lines = Vec::new();
+    let mut errors = Vec::new();
+    for out in all.iter() {
+        let Output::Doc(d) = out else { continue };
+        let Some(meta) = &d.meta else { continue };
+        let Some(target) = &meta.redirect else {
+            continue;
+        };
+        match rules(&d.output_path, target, meta.redirect_status) {
+            Ok(rules) => lines.extend(rules),
+            Err(msg) => errors.push(
+                SourceDiagnostic::error(
+                    crate::lint::page_span(world, meta),
+                    format!("can't write a `_redirects` rule for this page: {msg}"),
+                )
+                .with_hint("give the page an `output:` path without these characters"),
+            ),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(compile_err(world, &errors));
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    lines.sort();
+
+    let existing = match all.remove(REDIRECTS_PATH) {
+        Some(Output::Static(_, src)) => Some(fs::read_to_string(&src).map_err(|e| {
+            setup_err(format!("reading {} to merge redirects: {e}", src.display()))
+        })?),
+        Some(other) => {
+            let path = other.key().to_string();
+            all.insert_unique(other).ok();
+            return Err(plain_err(
+                format!(
+                    "`/{path}` is already an output, so twyla can't write its \
+                     redirect rules there"
+                ),
+                RenderErrorKind::Bundle,
+            ));
+        }
+        None => None,
+    };
+    all.insert_unique(Output::Generated {
+        path: REDIRECTS_PATH.to_string(),
+        bytes: Bytes::new(file_text(existing.as_deref(), &lines).into_bytes()),
+    })
+    .ok();
+    Ok(())
 }
 
 /// Insert an asset or companion output. The same bytes at the same path is
@@ -657,12 +749,14 @@ fn duplication_error(err: iddqd::errors::DuplicateItem<Output, &Output>) -> (Ren
         Output::Asset { asset, .. } => format_args!("asset {:?}", asset.spec),
         Output::Companion { path, .. } => format_args!("asset.js chunk \"{}\"", *path),
         Output::Static(_, p) => format_args!("static file \"{}\"", p.display()),
+        Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
     };
     let dup_text = match &duplicates[0] {
         Output::Doc(_d) => format_args!("a document"), // TODO: source location?
         Output::Asset { asset, .. } => format_args!("an asset {:?}", asset.spec),
         Output::Companion { path, .. } => format_args!("an asset.js chunk \"{}\"", *path),
         Output::Static(_, p) => format_args!("static file \"{}\"", p.display()),
+        Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
     };
     (
         plain_err(

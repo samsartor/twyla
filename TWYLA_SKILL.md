@@ -86,16 +86,52 @@ Twyla registers these on top of stock Typst. This is your whole toolbox.
   draft: false,
   extra: (any: "dict"),    // arbitrary author data
   output: "custom/index.html",   // override the route if needed
+  redirect: none,          // or a URL/path: this page's URL redirects there
+  redirect-status: 302,    // 301, 302 (default), 307 or 308
 )
 #context document.title    // readable on this page inside #context
 ```
+
+A page with `redirect:` keeps its metadata and its `documents()` row, and
+gets a rule in `_redirects` at the output root. Cloudflare Pages turns that
+into a real HTTP redirect; other hosts may not (Netlify serves the page's
+own file over a non-forced rule and has no 307). A `static/_redirects` is
+kept, with twyla's rules appended after it. The target must be an absolute
+URL (`https://…`) or a root-relative path (`/…`); `document.redirect` reads
+back its normalized, percent-encoded form.
+
+Twyla never adds markup to a page: the site's template renders a
+redirecting page like any other, so give its `<head>` the client-side
+redirect itself:
+
+```typ
+html.head({
+  html.title(document.title)
+  if document.redirect != none {
+    html.meta(http-equiv: "refresh", content: "0; url=" + document.redirect)
+    html.link(rel: "canonical", href: document.redirect)
+    html.meta(name: "robots", content: "noindex")
+  }
+})
+```
+
+Twyla warns (`redirect-refresh`, `redirect-canonical`) when a redirecting
+page's first effective refresh tag or its canonical link is missing, or
+doesn't resolve to the target (URLs are compared resolved, so
+`https://example.com/new/` matches `/new/` under `--base-url
+https://example.com`); the hint spells out the exact tags. A page that
+uses no template (typst's default page) gets these warnings too: either
+route it through a template, or accept that only `_redirects` redirects
+it. Zola `aliases` aren't converted yet: recreate each as an inline
+`#document(output: "/old/path/index.html", redirect: "/new/")[]`, rendered
+by a template that emits the tags above.
 
 **Cross-page listing** — `documents()` returns one dict per page:
 
 ```typ
 #context for doc in documents() {
   // doc.url, doc.output, doc.title, doc.date, doc.description,
-  // doc.kind, doc.draft, doc.extra
+  // doc.kind, doc.draft, doc.extra, doc.redirect, doc.redirect-status
 }
 ```
 

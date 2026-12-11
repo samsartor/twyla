@@ -33,6 +33,10 @@ comemo = "0.5"
 ecow = "0.2"
 sha2 = "0.10"
 hex = "0.4"
+# Redirect targets: validated and serialized once (`src/redirect.rs`), and
+# percent-encoded `_redirects` paths / decoded `serve` request paths.
+url = "2"
+percent-encoding = "2"
 
 # File watching for `twyla serve` (src/watch.rs). twyla's own watcher on
 # top of notify replaces typst-kit's, which only signals "something changed"
