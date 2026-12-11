@@ -1135,9 +1135,17 @@ mod tests {
     fn redirecting_pages_answer_with_a_real_redirect() {
         let state = redirect_site_state();
         for (path, status, location) in [
-            ("/pointx/", 302, "https://pointx-paper.github.io/?a=1&b=2"),
-            ("/pointx", 302, "https://pointx-paper.github.io/?a=1&b=2"),
-            ("/moved/", 301, "/pointx/"),
+            (
+                "/field-notes/",
+                302,
+                "https://example.com/field-notes/?a=1&b=2",
+            ),
+            (
+                "/field-notes",
+                302,
+                "https://example.com/field-notes/?a=1&b=2",
+            ),
+            ("/moved/", 301, "/field-notes/"),
             ("/templated/", 308, "/plain/"),
             ("/meta-only/", 307, "/plain/"),
             // Request paths are percent-decoded before lookup.
@@ -1166,7 +1174,7 @@ mod tests {
         assert!(
             String::from_utf8(redirects.body)
                 .unwrap()
-                .contains("/moved/ /pointx/ 301")
+                .contains("/moved/ /field-notes/ 301")
         );
     }
 
@@ -1193,7 +1201,7 @@ mod tests {
             "{head}"
         );
         assert!(
-            head_headers.contains("\r\nLocation: /pointx/\r\n"),
+            head_headers.contains("\r\nLocation: /field-notes/\r\n"),
             "{head}"
         );
         assert_eq!(head_headers, get_headers);

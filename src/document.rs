@@ -135,9 +135,9 @@ pub struct TwylaDocument {
     ///
     /// ```typ
     /// #set document(
-    ///   title: "PointX",
-    ///   kind: "paper",
-    ///   redirect: "https://pointx-paper.github.io",
+    ///   title: "Field Notes",
+    ///   kind: "post",
+    ///   redirect: "https://example.com/field-notes",
     /// )
     /// ```
     pub redirect: Option<Redirect>,

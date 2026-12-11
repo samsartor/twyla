@@ -58,9 +58,9 @@ fn templates_render_redirecting_pages_untouched() {
     let outputs = render();
     for (key, title, url) in [
         (
-            "pointx/index.html",
-            "PointX &lt;paper>",
-            "https://pointx-paper.github.io/?a=1&amp;b=2",
+            "field-notes/index.html",
+            "Field Notes &lt;draft>",
+            "https://example.com/field-notes/?a=1&amp;b=2",
         ),
         ("templated/index.html", "Templated", "/plain/"),
         ("templated-inline/index.html", "Templated", "/plain/"),
@@ -80,7 +80,7 @@ fn templates_render_redirecting_pages_untouched() {
             assert!(html.contains(&needle), "{key}: no {needle:?} in:\n{html}");
         }
     }
-    assert!(page(&outputs, "pointx/index.html").contains("rendered by the template"));
+    assert!(page(&outputs, "field-notes/index.html").contains("rendered by the template"));
     assert!(page(&outputs, "templated-inline/index.html").contains("Inline body, also rendered."));
 }
 
@@ -193,11 +193,11 @@ fn documents_expose_redirect_and_keep_metadata() {
     let home = page(&outputs, "index.html");
     // Listings can link straight to the target...
     assert!(
-        home.contains(r#"href="https://pointx-paper.github.io/?a=1&amp;b=2""#),
+        home.contains(r#"href="https://example.com/field-notes/?a=1&amp;b=2""#),
         "listing should link to the redirect target:\n{home}"
     );
     // ...and the page keeps its other metadata.
-    assert!(home.contains("kind paper"), "kind lost:\n{home}");
+    assert!(home.contains("kind post"), "kind lost:\n{home}");
     assert!(
         home.contains("status 301"),
         "redirect-status not exposed:\n{home}"
@@ -209,10 +209,10 @@ fn documents_expose_redirect_and_keep_metadata() {
 
     let meta = outputs
         .docs()
-        .find(|d| d.output_path == "pointx/index.html")
+        .find(|d| d.output_path == "field-notes/index.html")
         .and_then(|d| d.meta.as_ref())
-        .expect("pointx meta");
-    assert_eq!(meta.kind, "paper");
+        .expect("field-notes meta");
+    assert_eq!(meta.kind, "post");
     assert!(meta.date.is_some());
 }
 
@@ -246,14 +246,14 @@ fn redirects_file_merges_static_rules_then_generated() {
 # From document(redirect: ..):
 /caf%C3%A9%20space /plain/ 302
 /caf%C3%A9%20space/ /plain/ 302
+/field-notes https://example.com/field-notes/?a=1&b=2 302
+/field-notes/ https://example.com/field-notes/?a=1&b=2 302
 /meta-only /plain/ 307
 /meta-only/ /plain/ 307
-/moved /pointx/ 301
-/moved/ /pointx/ 301
+/moved /field-notes/ 301
+/moved/ /field-notes/ 301
 /old / 302
 /old/ / 302
-/pointx https://pointx-paper.github.io/?a=1&b=2 302
-/pointx/ https://pointx-paper.github.io/?a=1&b=2 302
 /templated /plain/ 308
 /templated-inline /plain/ 308
 /templated-inline/ /plain/ 308
@@ -275,8 +275,8 @@ fn build_writes_redirects_file() {
     .expect("build");
     let text = fs::read_to_string(out.path().join("_redirects")).unwrap();
     assert!(text.starts_with(GENERATED_HEADER));
-    assert!(text.contains("/pointx/ https://pointx-paper.github.io/?a=1&b=2 302\n"));
-    assert!(out.path().join("pointx/index.html").is_file());
+    assert!(text.contains("/field-notes/ https://example.com/field-notes/?a=1&b=2 302\n"));
+    assert!(out.path().join("field-notes/index.html").is_file());
 }
 
 fn build_into(site: &Path, out: &Path) {

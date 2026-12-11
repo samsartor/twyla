@@ -347,7 +347,7 @@ mod tests {
 
     fn meta(redirect: Option<&str>) -> ResolvedDocument {
         ResolvedDocument {
-            output: "pointx/index.html".into(),
+            output: "field-notes/index.html".into(),
             title: None,
             date: None,
             description: None,
@@ -367,7 +367,7 @@ mod tests {
         let meta = meta(redirect);
         let html = format!("<!DOCTYPE html><html><head>{head}</head><body><p>hi</p></body></html>");
         lint_page(
-            &Page::new("pointx/index.html", &html, &meta, base_url),
+            &Page::new("field-notes/index.html", &html, &meta, base_url),
             Span::detached,
         )
         .into_iter()
@@ -395,7 +395,7 @@ mod tests {
     fn span_is_only_resolved_when_a_lint_fires() {
         let meta = meta(Some("/new/?a=1&b=2"));
         let html = format!("<html><head>{GOOD}</head></html>");
-        let page = Page::new("pointx/index.html", &html, &meta, None);
+        let page = Page::new("field-notes/index.html", &html, &meta, None);
         assert!(lint_page(&page, || panic!("span resolved for a clean page")).is_empty());
     }
 
@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].contains("no `<meta http-equiv=\"refresh\">`"));
         assert!(found[0].ends_with("[redirect-refresh]"));
-        assert!(found[0].starts_with("`/pointx/index.html`"));
+        assert!(found[0].starts_with("`/field-notes/index.html`"));
         assert!(found[1].contains("no `<link rel=\"canonical\">`"));
         assert!(found[1].ends_with("[redirect-canonical]"));
     }
@@ -414,7 +414,7 @@ mod tests {
     fn hints_spell_out_the_tags() {
         let meta = meta(Some("/new/?a=1&b=2"));
         let html = "<html><head></head></html>";
-        let page = Page::new("pointx/index.html", html, &meta, None);
+        let page = Page::new("field-notes/index.html", html, &meta, None);
         let hints: Vec<String> = lint_page(&page, Span::detached)
             .into_iter()
             .flat_map(|d| d.hints.into_iter().map(|h| h.v.to_string()))
