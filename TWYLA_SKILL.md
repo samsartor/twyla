@@ -86,16 +86,25 @@ Twyla registers these on top of stock Typst. This is your whole toolbox.
   draft: false,
   extra: (any: "dict"),    // arbitrary author data
   output: "custom/index.html",   // override the route if needed
+  redirect: none,          // or a URL/path: this page's URL redirects there
+  redirect-status: 302,    // 301, 302 (default), 307 or 308
 )
 #context document.title    // readable on this page inside #context
 ```
+
+A page with `redirect:` keeps its metadata and its `documents()` row, but
+ships a redirect stub (meta refresh + canonical link) instead of its rendered
+body, and gets a rule in `_redirects` at the output root (Cloudflare Pages /
+Netlify). A `static/_redirects` is kept, with twyla's rules appended after it.
+Zola `aliases` aren't converted yet: recreate each as an inline
+`#document(output: "/old/path/index.html", redirect: "/new/")[]`.
 
 **Cross-page listing** — `documents()` returns one dict per page:
 
 ```typ
 #context for doc in documents() {
   // doc.url, doc.output, doc.title, doc.date, doc.description,
-  // doc.kind, doc.draft, doc.extra
+  // doc.kind, doc.draft, doc.extra, doc.redirect, doc.redirect-status
 }
 ```
 

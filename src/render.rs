@@ -163,6 +163,12 @@ pub enum Output {
         sha256: [u8; 32],
     },
     Static(String, PathBuf),
+    /// A file twyla generates from the whole site rather than from one page or
+    /// asset — today only `_redirects` (see [`REDIRECTS_PATH`]).
+    Generated {
+        path: String,
+        bytes: Bytes,
+    },
 }
 
 impl Output {
@@ -174,6 +180,7 @@ impl Output {
             Output::Asset { path, .. } => path,
             Output::Companion { path, .. } => path,
             Output::Static(f, _) => f,
+            Output::Generated { path, .. } => path,
         }
     }
 
@@ -183,7 +190,7 @@ impl Output {
         match self {
             Output::Asset { asset, .. } => Some(asset.built.sha256),
             Output::Companion { sha256, .. } => Some(*sha256),
-            Output::Doc(_) | Output::Static(..) => None,
+            Output::Doc(_) | Output::Static(..) | Output::Generated { .. } => None,
         }
     }
 
@@ -195,6 +202,7 @@ impl Output {
             Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
             Output::Companion { emit, .. } => emit.write_to(dest),
             Output::Static(_, src) => fs::copy(src, dest).map(drop),
+            Output::Generated { bytes, .. } => fs::write(dest, bytes),
         }
     }
 }
@@ -587,6 +595,12 @@ impl RenderWorld {
             let Some(Output::Doc(out)) = out.as_deref_mut() else {
                 panic!("missing document in bundle with path {}", &doc.output);
             };
+            // A redirecting page ships a redirect stub, not its rendered
+            // template: the body may still have rendered (it's compiled with
+            // the rest of the bundle), but nobody should land on it.
+            if let Some(target) = &doc.redirect {
+                out.html = redirect_stub(&target.0, doc.title.as_ref());
+            }
             out.meta = Some(doc);
         }
 
@@ -626,6 +640,8 @@ impl RenderWorld {
             }
         }
 
+        add_redirects_file(&mut all)?;
+
         if all.is_empty() {
             return Err(plain_err(
                 "bundle produced no outputs",
@@ -635,6 +651,126 @@ impl RenderWorld {
 
         Ok(Outputs { all })
     }
+}
+
+/// The output-root file collecting every page's
+/// [`redirect`](crate::document::TwylaDocument::redirect), in the
+/// `/from to status` format Cloudflare Pages and Netlify read.
+pub const REDIRECTS_PATH: &str = "_redirects";
+
+/// The page written in place of a redirecting document's rendered body: an
+/// instant `<meta http-equiv="refresh">`, a canonical link for crawlers, and a
+/// plain link for anyone whose browser doesn't follow the refresh.
+pub fn redirect_stub(target: &str, title: Option<&typst::foundations::Content>) -> String {
+    let url = escape_attr(target);
+    let title = match title {
+        Some(title) => escape_attr(&title.plain_text()),
+        None => format!("Redirecting to {url}"),
+    };
+    format!(
+        "<!DOCTYPE html>\n\
+         <html>\n\
+         <head>\n\
+         <meta charset=\"utf-8\">\n\
+         <title>{title}</title>\n\
+         <meta name=\"robots\" content=\"noindex\">\n\
+         <link rel=\"canonical\" href=\"{url}\">\n\
+         <meta http-equiv=\"refresh\" content=\"0; url={url}\">\n\
+         </head>\n\
+         <body>\n\
+         <p>This page has moved to <a href=\"{url}\">{url}</a>.</p>\n\
+         </body>\n\
+         </html>\n"
+    )
+}
+
+/// Escape text for an HTML attribute value (double-quoted) or text node.
+fn escape_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The URL paths a page at bundle `output` is reachable at, for `_redirects`:
+/// `blog/post/index.html` → `/blog/post/` and `/blog/post`; `index.html` → `/`;
+/// any other file → itself.
+pub fn redirect_sources(output: &str) -> Vec<String> {
+    if output == "index.html" {
+        return vec!["/".to_string()];
+    }
+    match output.strip_suffix("/index.html") {
+        Some(dir) => vec![format!("/{dir}/"), format!("/{dir}")],
+        None => vec![format!("/{output}")],
+    }
+}
+
+/// Collect every redirecting page into one [`REDIRECTS_PATH`] output. A
+/// `static/_redirects` is kept, verbatim and first, with twyla's rules
+/// appended after it: hosts apply the first matching rule, so hand-written
+/// rules win. With no redirecting page, a static `_redirects` ships untouched.
+fn add_redirects_file(all: &mut IdHashMap<Output>) -> Result<(), RenderError> {
+    let mut rules: Vec<String> = all
+        .iter()
+        .filter_map(|out| match out {
+            Output::Doc(d) => d.meta.as_ref().map(|meta| (&d.output_path, meta)),
+            _ => None,
+        })
+        .filter_map(|(output, meta)| Some((output, meta.redirect.as_ref()?, meta.redirect_status)))
+        .flat_map(|(output, target, status)| {
+            redirect_sources(output)
+                .into_iter()
+                .map(move |from| format!("{from} {} {}", target.0, status.0))
+        })
+        .collect();
+    if rules.is_empty() {
+        return Ok(());
+    }
+    rules.sort();
+
+    let mut text = String::new();
+    match all.remove(REDIRECTS_PATH) {
+        Some(Output::Static(_, src)) => {
+            let existing = fs::read_to_string(&src).map_err(|e| {
+                setup_err(format!("reading {} to merge redirects: {e}", src.display()))
+            })?;
+            text.push_str(&existing);
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+        }
+        Some(other) => {
+            let path = other.key().to_string();
+            all.insert_unique(other).ok();
+            return Err(plain_err(
+                format!(
+                    "`/{path}` is already an output, so twyla can't write its \
+                     redirect rules there"
+                ),
+                RenderErrorKind::Bundle,
+            ));
+        }
+        None => {}
+    }
+    text.push_str("# Generated by twyla from `document(redirect: ..)`.\n");
+    for rule in rules {
+        text.push_str(&rule);
+        text.push('\n');
+    }
+    all.insert_unique(Output::Generated {
+        path: REDIRECTS_PATH.to_string(),
+        bytes: Bytes::new(text.into_bytes()),
+    })
+    .ok();
+    Ok(())
 }
 
 /// Insert an asset or companion output. The same bytes at the same path is
@@ -657,12 +793,14 @@ fn duplication_error(err: iddqd::errors::DuplicateItem<Output, &Output>) -> (Ren
         Output::Asset { asset, .. } => format_args!("asset {:?}", asset.spec),
         Output::Companion { path, .. } => format_args!("asset.js chunk \"{}\"", *path),
         Output::Static(_, p) => format_args!("static file \"{}\"", p.display()),
+        Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
     };
     let dup_text = match &duplicates[0] {
         Output::Doc(_d) => format_args!("a document"), // TODO: source location?
         Output::Asset { asset, .. } => format_args!("an asset {:?}", asset.spec),
         Output::Companion { path, .. } => format_args!("an asset.js chunk \"{}\"", *path),
         Output::Static(_, p) => format_args!("static file \"{}\"", p.display()),
+        Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
     };
     (
         plain_err(

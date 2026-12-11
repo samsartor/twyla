@@ -413,7 +413,7 @@ impl Published {
                         .doc_html
                         .insert(doc.output_path.clone(), hasher.finish());
                 }
-                Output::Asset { .. } | Output::Companion { .. } => {}
+                Output::Asset { .. } | Output::Companion { .. } | Output::Generated { .. } => {}
             }
         }
         published
@@ -738,6 +738,8 @@ struct Response {
     status: u16,
     content_type: &'static str,
     body: Vec<u8>,
+    /// A `Location` header, for a redirect.
+    location: Option<String>,
 }
 
 impl Response {
@@ -746,6 +748,7 @@ impl Response {
             status,
             content_type: "text/plain; charset=utf-8",
             body: msg.as_bytes().to_vec(),
+            location: None,
         }
     }
     fn html(status: u16, body: String) -> Self {
@@ -753,6 +756,7 @@ impl Response {
             status,
             content_type: "text/html; charset=utf-8",
             body: body.into_bytes(),
+            location: None,
         }
     }
     fn bytes(status: u16, content_type: &'static str, body: Vec<u8>) -> Self {
@@ -760,6 +764,15 @@ impl Response {
             status,
             content_type,
             body,
+            location: None,
+        }
+    }
+    /// A real HTTP redirect to `location`, with `body` (the page's redirect
+    /// stub) for clients that show it anyway.
+    fn redirect(status: u16, location: &str, body: String) -> Self {
+        Self {
+            location: Some(location.to_string()),
+            ..Self::html(status, body)
         }
     }
 }
@@ -767,6 +780,9 @@ impl Response {
 fn write_response(w: &mut impl Write, r: &Response) -> io::Result<()> {
     write!(w, "HTTP/1.1 {} {}\r\n", r.status, status_phrase(r.status))?;
     write!(w, "Content-Type: {}\r\n", r.content_type)?;
+    if let Some(location) = &r.location {
+        write!(w, "Location: {location}\r\n")?;
+    }
     write!(w, "Content-Length: {}\r\n", r.body.len())?;
     w.write_all(b"Connection: close\r\n\r\n")?;
     w.write_all(&r.body)
@@ -775,6 +791,10 @@ fn write_response(w: &mut impl Write, r: &Response) -> io::Result<()> {
 fn status_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        301 => "Moved Permanently",
+        302 => "Found",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
         404 => "Not Found",
         405 => "Method Not Allowed",
         500 => "Internal Server Error",
@@ -805,7 +825,22 @@ fn dispatch(state: &ServeState, path: &str) -> Response {
         format!("{path}/index.html")
     };
     match site.get(path).or_else(|| site.get(&index_key)) {
-        Some(Output::Doc(d)) => return Response::html(200, d.html.clone()),
+        Some(Output::Doc(d)) => {
+            // A redirecting page answers like the host's `_redirects` would.
+            if let Some(meta) = &d.meta
+                && let Some(target) = &meta.redirect
+            {
+                return Response::redirect(meta.redirect_status.0, &target.0, d.html.clone());
+            }
+            return Response::html(200, d.html.clone());
+        }
+        Some(Output::Generated { path, bytes }) => {
+            let content_type = match path.as_str() {
+                crate::render::REDIRECTS_PATH => "text/plain; charset=utf-8",
+                _ => mime_for(Path::new(path)),
+            };
+            return Response::bytes(200, content_type, bytes.as_slice().to_vec());
+        }
         Some(Output::Asset { asset, .. }) => {
             return serve_emit(Path::new(&asset.output_path), &asset.built.emit);
         }
@@ -1064,6 +1099,51 @@ mod tests {
                 .unwrap();
         }
         Ok(Outputs { all })
+    }
+
+    /// A [`ServeState`] over the compiled `test_site_redirects/` fixture.
+    fn redirect_site_state() -> ServeState {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_site_redirects");
+        let ctx = TwylaContext::new(root, None).unwrap();
+        let outputs = crate::render::render_site(&ctx);
+        ServeState {
+            ctx,
+            term: MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::hidden()),
+            last_output: Arc::new(Mutex::new(outputs)),
+            reload_clients: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    #[test]
+    fn redirecting_pages_answer_with_a_real_redirect() {
+        let state = redirect_site_state();
+        for (path, status, location) in [
+            ("/pointx/", 302, "https://pointx-paper.github.io/?a=1&b=2"),
+            ("/pointx", 302, "https://pointx-paper.github.io/?a=1&b=2"),
+            ("/moved/", 301, "/pointx/"),
+        ] {
+            let r = dispatch(&state, path);
+            assert_eq!(r.status, status, "{path}");
+            assert_eq!(r.location.as_deref(), Some(location), "{path}");
+            let mut wire = Vec::new();
+            write_response(&mut wire, &r).unwrap();
+            let wire = String::from_utf8(wire).unwrap();
+            assert!(
+                wire.contains(&format!("\r\nLocation: {location}\r\n")),
+                "{wire}"
+            );
+        }
+        let plain = dispatch(&state, "/plain/");
+        assert_eq!((plain.status, plain.location), (200, None));
+
+        let redirects = dispatch(&state, "/_redirects");
+        assert_eq!(redirects.status, 200);
+        assert!(redirects.content_type.starts_with("text/plain"));
+        assert!(
+            String::from_utf8(redirects.body)
+                .unwrap()
+                .contains("/moved/ /pointx/ 301")
+        );
     }
 
     fn changed(paths: &[PathBuf]) -> ChangedPaths {

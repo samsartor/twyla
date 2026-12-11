@@ -29,7 +29,7 @@ use typst_utils::Protected;
 use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
 use crate::document::{
     DOCUMENTS_LIST_KEY, DocumentAtIntrospect, DocumentOutput, DocumentsArrayIntrospect,
-    ResolvedDocument, ResolvedDocumentIntrospect, TwylaDocument, derive_output,
+    RedirectStatus, ResolvedDocument, ResolvedDocumentIntrospect, TwylaDocument, derive_output,
 };
 use crate::progress;
 use crate::project::{TwylaContext, present_output};
@@ -653,6 +653,8 @@ fn harvest_metadata(
     let mut kind = None;
     let mut extra = Value::None;
     let mut draft = false;
+    let mut redirect = None;
+    let mut redirect_status = RedirectStatus(302);
     for (_, cs) in &children {
         if cs.has(TwylaDocument::output) {
             output = cs.get_cloned(TwylaDocument::output);
@@ -673,6 +675,10 @@ fn harvest_metadata(
             extra = cs.get_cloned(TwylaDocument::extra);
         }
         draft = cs.get(TwylaDocument::draft);
+        if cs.has(TwylaDocument::redirect) {
+            redirect = cs.get_cloned(TwylaDocument::redirect);
+        }
+        redirect_status = cs.get(TwylaDocument::redirect_status);
     }
     // An explicit `output` is resolved relative to the source's folder stem
     // (leading `/` = bundle root); an `auto` output derives from the source path.
@@ -686,6 +692,8 @@ fn harvest_metadata(
             .unwrap_or_else(|| EcoString::from(ctx.default_kind(id.vpath().get_with_slash()))),
         extra,
         draft,
+        redirect,
+        redirect_status,
         body,
         source: Some(id),
     };
@@ -766,6 +774,8 @@ fn discovered_sibling(doc: &ResolvedDocument) -> Content {
     styles.set(TwylaDocument::kind, Smart::Custom(doc.kind.clone()));
     styles.set(TwylaDocument::extra, doc.extra.clone());
     styles.set(TwylaDocument::draft, doc.draft);
+    styles.set(TwylaDocument::redirect, doc.redirect.clone());
+    styles.set(TwylaDocument::redirect_status, doc.redirect_status);
     wrap_document(&doc.output, doc.body.clone().styled_with_map(styles))
 }
 

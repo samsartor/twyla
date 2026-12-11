@@ -1,0 +1,2 @@
+# Hand-written rules come first.
+/legacy https://example.org 301

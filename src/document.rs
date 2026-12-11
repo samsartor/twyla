@@ -7,7 +7,7 @@ use comemo::{Track, Tracked};
 use ecow::{EcoString, eco_vec};
 use iddqd::IdHashItem;
 use sha2::{Digest, Sha256};
-use typst::diag::{At as _, SourceDiagnostic, SourceResult};
+use typst::diag::{At as _, SourceDiagnostic, SourceResult, bail};
 use typst::engine::Engine;
 use typst::foundations::{
     Array, AutoValue, Binding, Content, Context, Datetime, Dict, Func, IntoValue as _,
@@ -99,6 +99,42 @@ pub struct TwylaDocument {
     #[default(false)]
     pub draft: bool,
 
+    /// Send visitors of this page somewhere else. The page still exists as far
+    /// as the site is concerned — it keeps its `title`, `date`, `kind`, `extra`
+    /// and its row in [`documents`] — but its URL redirects to this target, an
+    /// absolute URL (`"https://example.org/project"`) or a root-relative path
+    /// (`"/new-home/"`).
+    ///
+    /// For a redirecting page twyla:
+    ///
+    /// - writes a small redirect stub (`<meta http-equiv="refresh">`, a
+    ///   canonical link and a fallback link) to the page's output instead of
+    ///   the rendered body, so any static host follows it;
+    /// - adds a rule to `_redirects` at the output root (the format Cloudflare
+    ///   Pages and Netlify read) so those hosts answer with a real HTTP
+    ///   redirect. A `static/_redirects` you supply is kept, with twyla's rules
+    ///   appended after yours (the first matching rule wins, so yours take
+    ///   precedence);
+    /// - answers the page with a real redirect under `twyla serve`.
+    ///
+    /// Listings can link straight to the target via the `redirect` field of
+    /// the page's [`documents`] entry:
+    ///
+    /// ```typ
+    /// #set document(
+    ///   title: "PointX",
+    ///   kind: "paper",
+    ///   redirect: "https://pointx-paper.github.io",
+    /// )
+    /// ```
+    pub redirect: Option<Redirect>,
+
+    /// The HTTP status of a [`redirect`]($document.redirect): `302` (temporary,
+    /// the default), `301` (permanent), `307` or `308` (the method-preserving
+    /// variants). Has no effect unless `redirect` is set.
+    #[default(RedirectStatus(302))]
+    pub redirect_status: RedirectStatus,
+
     /// The body of an _inline_ document. When `document` is called as a
     /// constructor — `#document(output: "x")[stuff]` — this carries `stuff`,
     /// which twyla hoists into its own bundle output (see [`crate::compile`]).
@@ -171,6 +207,8 @@ pub fn request(
             .unwrap_or_else(|| EcoString::from("page")),
         extra: elem.extra.get_cloned(styles),
         draft: elem.draft.get(styles),
+        redirect: elem.redirect.get_cloned(styles),
+        redirect_status: elem.redirect_status.get(styles),
         body: elem.body.clone(),
         source: elem.span().id(),
     };
@@ -235,6 +273,40 @@ cast! {
     v: Func => Self::Derive(v),
 }
 
+/// A [`TwylaDocument::redirect`] target. Validated on cast: it ends up as one
+/// whitespace-separated field of a `_redirects` line, so it must be non-empty
+/// and free of whitespace.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Redirect(pub EcoString);
+
+cast! {
+    Redirect,
+    self => self.0.into_value(),
+    v: EcoString => {
+        if v.is_empty() {
+            bail!("redirect target must not be empty");
+        }
+        if v.chars().any(char::is_whitespace) {
+            bail!("redirect target must not contain whitespace");
+        }
+        Self(v)
+    },
+}
+
+/// A [`TwylaDocument::redirect_status`]: one of the redirect codes static hosts
+/// accept in `_redirects`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RedirectStatus(pub u16);
+
+cast! {
+    RedirectStatus,
+    self => (self.0 as i64).into_value(),
+    v: i64 => match v {
+        301 | 302 | 307 | 308 => Self(v as u16),
+        _ => bail!("redirect status must be 301, 302, 307, or 308"),
+    },
+}
+
 /// The directory portion of an output path — everything before the last `/`, or
 /// `""` for a root-level output. Anchors a relative child `output:` on the
 /// enclosing page's directory.
@@ -288,6 +360,10 @@ pub struct ResolvedDocument {
     pub kind: EcoString,
     pub extra: Value,
     pub draft: bool,
+    /// Where this page redirects to, if anywhere ([`TwylaDocument::redirect`]).
+    pub redirect: Option<Redirect>,
+    /// The redirect's HTTP status; meaningless when `redirect` is `None`.
+    pub redirect_status: RedirectStatus,
     pub body: Content,
     /// The file this page came from — for the duplicate-output diagnostic.
     /// `None` for a document built from a detached span. Documents are
@@ -324,6 +400,11 @@ impl ResolvedDocument {
             &self.body,
         )
             .hash(&mut hasher);
+        // Only hashed when set, so adding the field didn't change the
+        // fingerprint (and `auto` output path) of every existing document.
+        if let Some(redirect) = &self.redirect {
+            (redirect, self.redirect_status).hash(&mut hasher);
+        }
         EcoString::from(hex::encode(hasher.finalize()))
     }
 
@@ -345,6 +426,8 @@ impl ResolvedDocument {
         d.insert("draft".into(), self.draft.into_value());
         d.insert("kind".into(), self.kind.clone().into_value());
         d.insert("extra".into(), self.extra.clone());
+        d.insert("redirect".into(), self.redirect.clone().into_value());
+        d.insert("redirect-status".into(), self.redirect_status.into_value());
         d
     }
 }
@@ -499,7 +582,9 @@ impl Introspect for DocumentsArrayIntrospect {
 ///
 /// Returns an array with one dictionary per page, each carrying that page's
 /// `url` plus the metadata it set via `#set document(..)`:
-/// `url`, `title`, `date`, `description`, `kind`, `draft`, and `extra`.
+/// `url`, `title`, `date`, `description`, `kind`, `draft`, `extra`,
+/// `redirect` (the [`redirect`]($document.redirect) target, or `none`), and
+/// `redirect-status`.
 /// Access fields with ordinary dot syntax, e.g. `doc.title`.
 ///
 /// This is contextual — call it inside a `#context` block:
@@ -507,7 +592,8 @@ impl Introspect for DocumentsArrayIntrospect {
 /// ```typ
 /// #context for doc in documents() {
 ///   if doc.kind == "post" and not doc.draft [
-///     == #link(doc.url, doc.title)
+///     // A redirecting page links straight to its target.
+///     == #link(if doc.redirect != none { doc.redirect } else { doc.url }, doc.title)
 ///     #doc.date.display()
 ///
 ///     #doc.description

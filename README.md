@@ -90,6 +90,19 @@ Before you get carried away, please include basic information like `title` and `
 
 Twyla’s [document](https://twyla.dev/reference#document) function supports a number of additional features, beyond what are available in normal Typst, including an `extra` field you can fill with whatever data you want.
 
+A page can also stand in for content hosted elsewhere. With `redirect` set, it still shows up in `documents()` (title, date, `extra` and all), but its URL sends visitors to the target:
+
+```typ
+#set document(
+  title: "PointX",
+  kind: "paper",
+  redirect: "https://pointx-paper.github.io",
+  // redirect-status: 301,  // default 302; 301, 307 and 308 also allowed
+)
+```
+
+Twyla writes a small redirect page (meta refresh plus canonical link) to the page's URL, so any host works, and collects every redirect into a `_redirects` file at the output root, which Cloudflare Pages and Netlify turn into real HTTP redirects (`twyla serve` does too). If your `static/` already has a `_redirects`, your rules are kept first and Twyla's are appended. Listings can link straight to `doc.redirect` when it isn't `none`.
+
 For the purpose of theming you can also add a SCSS file and [some HTML](https://typst.app/docs/reference/html):
 
 ```tree
