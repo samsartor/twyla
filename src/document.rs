@@ -142,7 +142,7 @@ pub struct TwylaDocument {
     /// ```
     pub redirect: Option<Redirect>,
 
-    /// The HTTP status of a [`redirect`]($document.redirect): `302` (temporary,
+    /// The HTTP status of a [`redirect`]: `302` (temporary,
     /// the default), `301` (permanent), `307` or `308` (the method-preserving
     /// variants). Has no effect unless `redirect` is set.
     #[default(RedirectStatus(302))]
@@ -584,7 +584,7 @@ impl Introspect for DocumentsArrayIntrospect {
 /// Returns an array with one dictionary per page, each carrying that page's
 /// `url` plus the metadata it set via `#set document(..)`:
 /// `url`, `title`, `date`, `description`, `kind`, `draft`, `extra`,
-/// `redirect` (the [`redirect`]($document.redirect) target, or `none`), and
+/// `redirect` (the [`redirect`] target, or `none`), and
 /// `redirect-status`.
 /// Access fields with ordinary dot syntax, e.g. `doc.title`.
 ///
