@@ -2,14 +2,15 @@
 //!
 //! After a render, every page's final HTML (what `twyla build` writes and
 //! `twyla serve` serves) runs through [`LINTS`]. A lint reads the page through
-//! a [`Page`]: its output path, raw HTML, twyla `document` metadata, and a
-//! lazily parsed [`crate::html`] tree, so a page no lint needs is never
-//! parsed. Findings become warnings in twyla's usual diagnostic style,
-//! attributed to the page's source file. Lints never fail a build.
+//! a [`Page`]: its output path, raw HTML, twyla `document` metadata, its own
+//! URL, and a lazily parsed [`crate::html`] tree, so a page no lint needs is
+//! never parsed. Findings become warnings in twyla's usual diagnostic style,
+//! attributed to the page's source. Lints never fail a build.
 //!
 //! Adding a lint is one `fn(&Page, &mut Vec<Finding>)` plus an entry in
-//! [`LINTS`]. Today's lints check that a redirecting page's own template
-//! actually redirects (`redirect-refresh`, `redirect-canonical`).
+//! [`LINTS`]. Today's lints check that a redirecting page's template emits
+//! the client-side redirect tags (`redirect-refresh`, `redirect-canonical`).
+//! Twyla never writes those tags itself; the hints say exactly what to add.
 
 use std::cell::OnceCell;
 
@@ -17,9 +18,12 @@ use ecow::eco_format;
 use typst::World;
 use typst::diag::SourceDiagnostic;
 use typst::syntax::{Span, SyntaxKind};
+use url::Url;
 
 use crate::document::ResolvedDocument;
 use crate::html::{Element, Node, parse_html};
+use crate::project::build_document_url;
+use crate::redirect::{PLACEHOLDER_ORIGIN, Redirect};
 
 /// One page's emitted HTML, as a lint sees it.
 pub struct Page<'a> {
@@ -29,15 +33,30 @@ pub struct Page<'a> {
     pub html: &'a str,
     /// The page's twyla `document` metadata.
     pub meta: &'a ResolvedDocument,
+    /// The page's own URL, which relative URLs in its HTML resolve against:
+    /// under `--base-url` when the site has one, else under a placeholder
+    /// origin.
+    pub url: Url,
     dom: OnceCell<Node>,
 }
 
 impl<'a> Page<'a> {
-    pub fn new(output_path: &'a str, html: &'a str, meta: &'a ResolvedDocument) -> Self {
+    pub fn new(
+        output_path: &'a str,
+        html: &'a str,
+        meta: &'a ResolvedDocument,
+        base_url: Option<&str>,
+    ) -> Self {
+        let placeholder = Url::parse(PLACEHOLDER_ORIGIN).expect("placeholder origin");
+        let url = build_document_url(base_url, output_path);
+        let url = Url::parse(&url)
+            .or_else(|_| placeholder.join(&url))
+            .unwrap_or(placeholder);
         Self {
             output_path,
             html,
             meta,
+            url,
             dom: OnceCell::new(),
         }
     }
@@ -65,6 +84,11 @@ impl<'a> Page<'a> {
         let mut out = Vec::new();
         walk(self.dom(), &mut out);
         out
+    }
+
+    /// `url` resolved against the page's own URL.
+    pub fn resolve(&self, url: &str) -> Option<Url> {
+        self.url.join(url).ok()
     }
 }
 
@@ -94,34 +118,42 @@ pub const LINTS: &[Lint] = &[
     },
 ];
 
-/// Run [`LINTS`] on one page, as warnings at `span` (see [`page_span`]).
-pub fn lint_page(page: &Page, span: Span) -> Vec<SourceDiagnostic> {
-    let mut out = Vec::new();
+/// Run [`LINTS`] on one page, as warnings at `span()` (see [`page_span`]),
+/// which is only called if a lint fires.
+pub fn lint_page(page: &Page, span: impl FnOnce() -> Span) -> Vec<SourceDiagnostic> {
+    let mut found = Vec::new();
     for lint in LINTS {
         let mut findings = Vec::new();
         (lint.check)(page, &mut findings);
-        for finding in findings {
-            let mut diag = SourceDiagnostic::warning(
-                span,
-                eco_format!(
-                    "`/{}`: {} [{}]",
-                    page.output_path,
-                    finding.message,
-                    lint.name
-                ),
-            );
-            if let Some(hint) = finding.hint {
-                diag = diag.with_hint(hint);
-            }
-            out.push(diag);
-        }
+        found.extend(findings.into_iter().map(|f| (lint.name, f)));
     }
-    out
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let span = span();
+    found
+        .into_iter()
+        .map(|(name, finding)| {
+            let diag = SourceDiagnostic::warning(
+                span,
+                eco_format!("`/{}`: {} [{name}]", page.output_path, finding.message),
+            );
+            match finding.hint {
+                Some(hint) => diag.with_hint(hint),
+                None => diag,
+            }
+        })
+        .collect()
 }
 
-/// Where to point a page's lint warnings: the first markup of its source file
-/// (usually its `#set document(..)`), or nowhere if the source is unknown.
+/// Where to point diagnostics about a page: an inline document's own
+/// `#document(..)` declaration; for a file page, the first markup of its
+/// source file (usually its `#set document(..)`); or nowhere if neither is
+/// known.
 pub fn page_span(world: &dyn World, meta: &ResolvedDocument) -> Span {
+    if !meta.span.0.is_detached() {
+        return meta.span.0;
+    }
     meta.source
         .and_then(|id| world.source(id).ok())
         .and_then(|source| {
@@ -134,17 +166,42 @@ pub fn page_span(world: &dyn World, meta: &ResolvedDocument) -> Span {
         .unwrap_or(Span::detached())
 }
 
-const REDIRECT_HINT: &str = "add `#redirect-head()` to the template's `<head>`, \
-                             or render redirecting pages with `#redirect-page()`";
+/// Escape `s` for an HTML attribute value in a hint.
+fn attr_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('"', "&quot;")
+}
 
-/// A redirecting page must carry `<meta http-equiv="refresh">` to its target,
-/// or static hosts without `_redirects` support never send visitors there.
+fn refresh_hint(target: &Redirect) -> String {
+    format!(
+        "when `document.redirect != none`, the template's `<head>` should contain \
+         `<meta http-equiv=\"refresh\" content=\"0; url={}\">` (in typst: \
+         `html.meta(http-equiv: \"refresh\", content: \"0; url=\" + document.redirect)`), \
+         plus `<meta name=\"robots\" content=\"noindex\">`; it must be the page's first \
+         refresh tag",
+        attr_escape(&target.0)
+    )
+}
+
+fn canonical_hint(target: &Redirect) -> String {
+    format!(
+        "when `document.redirect != none`, the template's `<head>` should contain exactly \
+         one `<link rel=\"canonical\" href=\"{}\">` (in typst: \
+         `html.link(rel: \"canonical\", href: document.redirect)`)",
+        attr_escape(&target.0)
+    )
+}
+
+/// A redirecting page must carry a `<meta http-equiv="refresh">` to its
+/// target, or static hosts that don't honor `_redirects` never send visitors
+/// there. Only the first refresh tag that parses takes effect, so only it is
+/// checked. URLs are compared resolved against the page's URL, so `/new/`
+/// and `https://example.com/new/` match under `--base-url
+/// https://example.com`.
 fn redirect_refresh(page: &Page, out: &mut Vec<Finding>) {
     let Some(target) = &page.meta.redirect else {
         return;
     };
-    let target = target.0.as_str();
-    let urls: Vec<&str> = page
+    let effective = page
         .elements()
         .into_iter()
         .filter(|el| {
@@ -152,77 +209,132 @@ fn redirect_refresh(page: &Page, out: &mut Vec<Finding>) {
                 && el
                     .attrs
                     .get("http-equiv")
-                    .is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh"))
         })
-        .map(|el| el.attrs.get("content").map_or("", |c| refresh_url(c)))
-        .collect();
-    let message = match urls.as_slice() {
-        [] => format!("redirects to `{target}` but has no `<meta http-equiv=\"refresh\">`"),
-        urls if urls.contains(&target) => return,
-        [url, ..] => format!(
-            "redirects to `{target}` but its `<meta http-equiv=\"refresh\">` points to `{url}`"
+        .find_map(|el| parse_refresh(el.attrs.get("content")?));
+    let message = match effective {
+        None => format!(
+            "redirects to `{}` but has no `<meta http-equiv=\"refresh\">`",
+            target.0
         ),
+        Some(None) => format!(
+            "redirects to `{}` but its `<meta http-equiv=\"refresh\">` reloads the page \
+             instead (no `url=`)",
+            target.0
+        ),
+        Some(Some(url)) => {
+            if page.resolve(url).is_some() && page.resolve(url) == target.resolve(&page.url) {
+                return;
+            }
+            format!(
+                "redirects to `{}` but its `<meta http-equiv=\"refresh\">` points to `{url}`",
+                target.0
+            )
+        }
     };
     out.push(Finding {
         message,
-        hint: Some(REDIRECT_HINT.into()),
+        hint: Some(refresh_hint(target)),
     });
 }
 
 /// A redirecting page should name its target as canonical, so crawlers that
-/// do index the stub credit the target.
+/// do index it credit the target. Several canonical links that disagree are
+/// flagged too: crawlers then ignore them all.
 fn redirect_canonical(page: &Page, out: &mut Vec<Finding>) {
     let Some(target) = &page.meta.redirect else {
         return;
     };
-    let target = target.0.as_str();
     let hrefs: Vec<&str> = page
         .elements()
         .into_iter()
         .filter(|el| {
             el.name == "link"
-                && el
-                    .attrs
-                    .get("rel")
-                    .is_some_and(|rel| rel.split_ascii_whitespace().any(|r| r == "canonical"))
+                && el.attrs.get("rel").is_some_and(|rel| {
+                    rel.split_ascii_whitespace()
+                        .any(|r| r.eq_ignore_ascii_case("canonical"))
+                })
         })
-        .map(|el| el.attrs.get("href").map_or("", String::as_str))
+        .map(|el| el.attrs.get("href").map_or("", |h| h.trim()))
         .collect();
-    let message = match hrefs.as_slice() {
-        [] => format!("redirects to `{target}` but has no `<link rel=\"canonical\">`"),
-        hrefs if hrefs.contains(&target) => return,
-        [href, ..] => {
-            format!("redirects to `{target}` but its `<link rel=\"canonical\">` points to `{href}`")
+    let mut resolved: Vec<Option<Url>> = hrefs.iter().map(|h| page.resolve(h)).collect();
+    resolved.dedup();
+    let message = match (hrefs.as_slice(), resolved.as_slice()) {
+        ([], _) => format!(
+            "redirects to `{}` but has no `<link rel=\"canonical\">`",
+            target.0
+        ),
+        (_, [_, _, ..]) => format!(
+            "redirects to `{}` but has conflicting `<link rel=\"canonical\">` tags: {}",
+            target.0,
+            hrefs
+                .iter()
+                .map(|h| format!("`{h}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        ([href, ..], [url]) => {
+            if url.is_some() && *url == target.resolve(&page.url) {
+                return;
+            }
+            format!(
+                "redirects to `{}` but its `<link rel=\"canonical\">` points to `{href}`",
+                target.0
+            )
         }
+        _ => unreachable!("one href resolves to one url"),
     };
     out.push(Finding {
         message,
-        hint: Some(REDIRECT_HINT.into()),
+        hint: Some(canonical_hint(target)),
     });
 }
 
-/// The URL of a refresh `content` value: `0; url=/x` → `/x`. Accepts the
-/// spec's loose forms (`URL=`, quotes, spaces around `=`); a bare delay
-/// (a plain reload) yields `""`.
-fn refresh_url(content: &str) -> &str {
-    let Some((_, rest)) = content.split_once([';', ',']) else {
-        return "";
+/// Parse a refresh `content` value per the HTML spec's shared declarative
+/// refresh steps: `None` if it doesn't parse (the tag is then ignored),
+/// `Some(None)` for a bare delay (a plain reload), `Some(Some(url))` for a
+/// redirect. Tolerates the spec's loose forms: any case of `url`, spaces
+/// around `=`, `;` or `,` or whitespace after the delay, quotes, and no
+/// `url=` at all.
+pub fn parse_refresh(content: &str) -> Option<Option<&str>> {
+    let ws = |c: char| matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ');
+    let s = content.trim_start_matches(ws);
+    let digits = s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 && !s.starts_with('.') {
+        return None;
+    }
+    let s = s.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if s.is_empty() {
+        return Some(None);
+    }
+    if !s.starts_with([';', ',']) && !s.starts_with(ws) {
+        return None;
+    }
+    let s = s.trim_start_matches(ws);
+    let s = s.strip_prefix([';', ',']).unwrap_or(s);
+    let s = s.trim_start_matches(ws);
+    if s.is_empty() {
+        return Some(None);
+    }
+    // `url` `=`, both optional as a unit: without the `=`, the URL is
+    // everything from `u` on.
+    let after_key = s
+        .get(..3)
+        .filter(|key| key.eq_ignore_ascii_case("url"))
+        .and_then(|_| s[3..].trim_start_matches(ws).strip_prefix('='))
+        .map(|rest| rest.trim_start_matches(ws));
+    let url = match after_key {
+        Some(rest) => match rest.chars().next() {
+            Some(q @ ('"' | '\'')) => rest[1..].split(q).next().unwrap_or(""),
+            _ => rest,
+        },
+        None => match s.chars().next() {
+            Some(q @ ('"' | '\'')) => s[1..].split(q).next().unwrap_or(""),
+            _ => s,
+        },
     };
-    let rest = rest.trim_start();
-    let rest = match rest.get(..3) {
-        Some(key) if key.eq_ignore_ascii_case("url") => {
-            match rest[3..].trim_start().strip_prefix('=') {
-                Some(rest) => rest.trim_start(),
-                None => rest,
-            }
-        }
-        _ => rest,
-    };
-    let rest = match rest.chars().next() {
-        Some(q @ ('"' | '\'')) => rest[1..].split(q).next().unwrap_or(""),
-        _ => rest,
-    };
-    rest.trim()
+    // The URL parser strips leading and trailing C0 controls and spaces.
+    Some(Some(url.trim_matches(|c: char| c <= ' ')))
 }
 
 #[cfg(test)]
@@ -230,7 +342,8 @@ mod tests {
     use typst::foundations::Content;
 
     use super::*;
-    use crate::document::{Redirect, RedirectStatus};
+    use crate::document::DeclSpan;
+    use crate::redirect::RedirectStatus;
 
     fn meta(redirect: Option<&str>) -> ResolvedDocument {
         ResolvedDocument {
@@ -241,25 +354,29 @@ mod tests {
             kind: "page".into(),
             extra: typst::foundations::Value::None,
             draft: false,
-            redirect: redirect.map(|r| Redirect(r.into())),
+            redirect: redirect.map(|r| Redirect::parse(r).unwrap()),
             redirect_status: RedirectStatus(302),
-            own_root: true,
             body: Content::empty(),
             source: None,
+            span: DeclSpan(Span::detached()),
         }
     }
 
     /// The messages of every finding on `head` (wrapped in a page).
-    fn lint(redirect: Option<&str>, head: &str) -> Vec<String> {
+    fn lint_with(redirect: Option<&str>, head: &str, base_url: Option<&str>) -> Vec<String> {
         let meta = meta(redirect);
         let html = format!("<!DOCTYPE html><html><head>{head}</head><body><p>hi</p></body></html>");
         lint_page(
-            &Page::new("pointx/index.html", &html, &meta),
-            Span::detached(),
+            &Page::new("pointx/index.html", &html, &meta, base_url),
+            Span::detached,
         )
         .into_iter()
         .map(|d| d.message.to_string())
         .collect()
+    }
+
+    fn lint(redirect: Option<&str>, head: &str) -> Vec<String> {
+        lint_with(redirect, head, None)
     }
 
     const GOOD: &str = r#"<link rel="canonical" href="/new/?a=1&amp;b=2"><meta http-equiv="refresh" content="0; url=/new/?a=1&amp;b=2">"#;
@@ -275,6 +392,14 @@ mod tests {
     }
 
     #[test]
+    fn span_is_only_resolved_when_a_lint_fires() {
+        let meta = meta(Some("/new/?a=1&b=2"));
+        let html = format!("<html><head>{GOOD}</head></html>");
+        let page = Page::new("pointx/index.html", &html, &meta, None);
+        assert!(lint_page(&page, || panic!("span resolved for a clean page")).is_empty());
+    }
+
+    #[test]
     fn missing_refresh_and_canonical() {
         let found = lint(Some("/new/"), "<title>x</title>");
         assert_eq!(found.len(), 2, "{found:?}");
@@ -283,6 +408,26 @@ mod tests {
         assert!(found[0].starts_with("`/pointx/index.html`"));
         assert!(found[1].contains("no `<link rel=\"canonical\">`"));
         assert!(found[1].ends_with("[redirect-canonical]"));
+    }
+
+    #[test]
+    fn hints_spell_out_the_tags() {
+        let meta = meta(Some("/new/?a=1&b=2"));
+        let html = "<html><head></head></html>";
+        let page = Page::new("pointx/index.html", html, &meta, None);
+        let hints: Vec<String> = lint_page(&page, Span::detached)
+            .into_iter()
+            .flat_map(|d| d.hints.into_iter().map(|h| h.v.to_string()))
+            .collect();
+        assert!(
+            hints[0].contains(r#"<meta http-equiv="refresh" content="0; url=/new/?a=1&amp;b=2">"#),
+            "{hints:?}"
+        );
+        assert!(hints[0].contains(r#"<meta name="robots" content="noindex">"#));
+        assert!(
+            hints[1].contains(r#"<link rel="canonical" href="/new/?a=1&amp;b=2">"#),
+            "{hints:?}"
+        );
     }
 
     #[test]
@@ -297,6 +442,48 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_effective_refresh_counts() {
+        let canonical = r#"<link rel="canonical" href="/new/">"#;
+        // A later, correct refresh doesn't rescue a wrong first one.
+        let found = lint(
+            Some("/new/"),
+            &format!(
+                r#"{canonical}<meta http-equiv="refresh" content="0; url=/old/"><meta http-equiv="refresh" content="0; url=/new/">"#
+            ),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("points to `/old/`"), "{found:?}");
+        // An unparseable one is skipped, as browsers skip it.
+        let found = lint(
+            Some("/new/"),
+            &format!(
+                r#"{canonical}<meta http-equiv="refresh" content="soon"><meta http-equiv="refresh" content="0; url=/new/">"#
+            ),
+        );
+        assert_eq!(found, Vec::<String>::new());
+        // A bare delay just reloads.
+        let found = lint(
+            Some("/new/"),
+            &format!(r#"{canonical}<meta http-equiv="refresh" content="5">"#),
+        );
+        assert!(found[0].contains("reloads the page"), "{found:?}");
+    }
+
+    #[test]
+    fn urls_are_compared_resolved() {
+        let head = r#"<link rel="canonical" href="https://example.com/new/"><meta http-equiv="refresh" content="0; url=https://example.com/new/">"#;
+        assert_eq!(
+            lint_with(Some("/new/"), head, Some("https://example.com")),
+            Vec::<String>::new()
+        );
+        // Without a base URL, the host is unknown, so they differ.
+        assert_eq!(lint_with(Some("/new/"), head, None).len(), 2);
+        // A page-relative URL resolves against the page.
+        let head = r#"<link rel="canonical" href="../new/"><meta http-equiv="refresh" content="0; url=../new/">"#;
+        assert_eq!(lint(Some("/new/"), head), Vec::<String>::new());
+    }
+
+    #[test]
     fn mismatched_canonical() {
         let found = lint(
             Some("/new/"),
@@ -308,11 +495,43 @@ mod tests {
     }
 
     #[test]
-    fn refresh_url_forms() {
-        assert_eq!(refresh_url("0; url=/x"), "/x");
-        assert_eq!(refresh_url("0;URL = '/x'"), "/x");
-        assert_eq!(refresh_url("5, url=\"https://a.b/?c\""), "https://a.b/?c");
-        assert_eq!(refresh_url("0; /x"), "/x");
-        assert_eq!(refresh_url("30"), "");
+    fn conflicting_canonicals() {
+        let refresh = r#"<meta http-equiv="refresh" content="0; url=/new/">"#;
+        let found = lint(
+            Some("/new/"),
+            &format!(
+                r#"{refresh}<link rel="canonical" href="/new/"><link rel="canonical" href="/other/">"#
+            ),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("conflicting"), "{found:?}");
+        // Duplicates that agree are fine.
+        let found = lint(
+            Some("/new/"),
+            &format!(
+                r#"{refresh}<link rel="canonical" href="/new/"><link rel="Canonical" href="/new/">"#
+            ),
+        );
+        assert_eq!(found, Vec::<String>::new());
+    }
+
+    #[test]
+    fn refresh_content_forms() {
+        assert_eq!(parse_refresh("0; url=/x"), Some(Some("/x")));
+        assert_eq!(parse_refresh("  0;URL = '/x'"), Some(Some("/x")));
+        assert_eq!(
+            parse_refresh("5, url=\"https://a.b/?c\" "),
+            Some(Some("https://a.b/?c"))
+        );
+        assert_eq!(parse_refresh("0; /x"), Some(Some("/x")));
+        assert_eq!(parse_refresh("0 /x"), Some(Some("/x")));
+        assert_eq!(parse_refresh("0;'/x'"), Some(Some("/x")));
+        assert_eq!(parse_refresh("1.5; url=/x"), Some(Some("/x")));
+        assert_eq!(parse_refresh("0; urlx"), Some(Some("urlx")));
+        assert_eq!(parse_refresh("30"), Some(None));
+        assert_eq!(parse_refresh("30;"), Some(None));
+        assert_eq!(parse_refresh("now; url=/x"), None);
+        assert_eq!(parse_refresh("0x; url=/x"), None);
+        assert_eq!(parse_refresh(""), None);
     }
 }

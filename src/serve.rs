@@ -388,7 +388,9 @@ fn watcher_failed(msg: &str, backoff: &mut Duration) {
 
 /// What a compile result put in front of the browser, as far as deciding
 /// between an in-place swap and a full reload goes: the set of static files,
-/// and a hash of every page's HTML by output path. Empty for an error.
+/// and a hash of every page's response by output path (its HTML, plus its
+/// redirect target and status, so a change to only those reloads too). Empty
+/// for an error.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Published {
     static_keys: BTreeSet<String>,
@@ -409,6 +411,9 @@ impl Published {
                 Output::Doc(doc) => {
                     let mut hasher = DefaultHasher::new();
                     doc.html.hash(&mut hasher);
+                    if let Some(meta) = &doc.meta {
+                        (&meta.redirect, meta.redirect_status).hash(&mut hasher);
+                    }
                     published
                         .doc_html
                         .insert(doc.output_path.clone(), hasher.finish());
@@ -612,7 +617,7 @@ fn handle(state: &ServeState, mut stream: TcpStream) -> io::Result<()> {
     }
 
     let start = Instant::now();
-    let mut response = if method != "GET" {
+    let mut response = if method != "GET" && method != "HEAD" {
         Response::text(405, "method not allowed")
     } else {
         dispatch(state, &path)
@@ -632,7 +637,7 @@ fn handle(state: &ServeState, mut stream: TcpStream) -> io::Result<()> {
         &format!("{elapsed:.0?}"),
     );
 
-    write_response(&mut stream, &response)
+    write_response(&mut stream, &response, method == "HEAD")
 }
 
 /// Upgrade `GET /__twyla/reload` to a Server-Sent-Events stream and park
@@ -768,7 +773,10 @@ impl Response {
         }
     }
     /// A real HTTP redirect to `location`, with `body` (the page's own
-    /// rendered HTML) for clients that show it anyway.
+    /// rendered HTML) for clients that show it anyway. Sent with
+    /// `Cache-Control: no-store`, so a browser never keeps a dev-server
+    /// redirect (a 301 or 308 would otherwise be cached indefinitely) after
+    /// the page stops redirecting.
     fn redirect(status: u16, location: &str, body: String) -> Self {
         Self {
             location: Some(location.to_string()),
@@ -777,15 +785,21 @@ impl Response {
     }
 }
 
-fn write_response(w: &mut impl Write, r: &Response) -> io::Result<()> {
+/// Write `r` to the wire. For a `HEAD` request (`head`), the headers are
+/// the same as for `GET` (including `Content-Length`), but no body follows.
+fn write_response(w: &mut impl Write, r: &Response, head: bool) -> io::Result<()> {
     write!(w, "HTTP/1.1 {} {}\r\n", r.status, status_phrase(r.status))?;
     write!(w, "Content-Type: {}\r\n", r.content_type)?;
     if let Some(location) = &r.location {
         write!(w, "Location: {location}\r\n")?;
+        w.write_all(b"Cache-Control: no-store\r\n")?;
     }
     write!(w, "Content-Length: {}\r\n", r.body.len())?;
     w.write_all(b"Connection: close\r\n\r\n")?;
-    w.write_all(&r.body)
+    if !head {
+        w.write_all(&r.body)?;
+    }
+    Ok(())
 }
 
 fn status_phrase(status: u16) -> &'static str {
@@ -803,11 +817,14 @@ fn status_phrase(status: u16) -> &'static str {
 }
 
 fn dispatch(state: &ServeState, path: &str) -> Response {
-    let path = path
-        .split('?')
-        .next()
-        .unwrap_or(path)
-        .trim_start_matches('/');
+    // Output keys and static files are literal paths, so decode the request
+    // path the way a static host does: `/caf%C3%A9%20space/` is the page at
+    // `café space/index.html`.
+    let raw = path.split('?').next().unwrap_or(path);
+    let Ok(decoded) = percent_encoding::percent_decode_str(raw).decode_utf8() else {
+        return Response::text(404, "not found");
+    };
+    let path = decoded.trim_start_matches('/');
 
     let guard = state.last_output.lock().unwrap();
     let site = match &*guard {
@@ -836,7 +853,7 @@ fn dispatch(state: &ServeState, path: &str) -> Response {
         }
         Some(Output::Generated { path, bytes }) => {
             let content_type = match path.as_str() {
-                crate::render::REDIRECTS_PATH => "text/plain; charset=utf-8",
+                crate::redirect::REDIRECTS_PATH => "text/plain; charset=utf-8",
                 _ => mime_for(Path::new(path)),
             };
             return Response::bytes(200, content_type, bytes.as_slice().to_vec());
@@ -1122,20 +1139,26 @@ mod tests {
             ("/pointx", 302, "https://pointx-paper.github.io/?a=1&b=2"),
             ("/moved/", 301, "/pointx/"),
             ("/templated/", 308, "/plain/"),
+            ("/meta-only/", 307, "/plain/"),
+            // Request paths are percent-decoded before lookup.
+            ("/caf%C3%A9%20space/", 302, "/plain/"),
+            ("/caf%C3%A9%20space?x=1", 302, "/plain/"),
         ] {
             let r = dispatch(&state, path);
             assert_eq!(r.status, status, "{path}");
             assert_eq!(r.location.as_deref(), Some(location), "{path}");
             let mut wire = Vec::new();
-            write_response(&mut wire, &r).unwrap();
+            write_response(&mut wire, &r, false).unwrap();
             let wire = String::from_utf8(wire).unwrap();
             assert!(
                 wire.contains(&format!("\r\nLocation: {location}\r\n")),
                 "{wire}"
             );
+            assert!(wire.contains("\r\nCache-Control: no-store\r\n"), "{wire}");
         }
         let plain = dispatch(&state, "/plain/");
         assert_eq!((plain.status, plain.location), (200, None));
+        assert_eq!(dispatch(&state, "/caf%FF/").status, 404);
 
         let redirects = dispatch(&state, "/_redirects");
         assert_eq!(redirects.status, 200);
@@ -1145,6 +1168,61 @@ mod tests {
                 .unwrap()
                 .contains("/moved/ /pointx/ 301")
         );
+    }
+
+    /// One real HTTP exchange through [`handle`]: `request` in, the raw
+    /// response out.
+    fn exchange(state: &ServeState, request: &str) -> String {
+        let (server, mut client) = socket_pair();
+        client.write_all(request.as_bytes()).unwrap();
+        handle(state, server).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn head_answers_like_get_without_a_body() {
+        let state = redirect_site_state();
+        let get = exchange(&state, "GET /moved/ HTTP/1.1\r\nHost: x\r\n\r\n");
+        let head = exchange(&state, "HEAD /moved/ HTTP/1.1\r\nHost: x\r\n\r\n");
+        let (get_headers, get_body) = get.split_once("\r\n\r\n").unwrap();
+        let (head_headers, head_body) = head.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head_headers.starts_with("HTTP/1.1 301 Moved Permanently\r\n"),
+            "{head}"
+        );
+        assert!(
+            head_headers.contains("\r\nLocation: /pointx/\r\n"),
+            "{head}"
+        );
+        assert_eq!(head_headers, get_headers);
+        assert_eq!(head_body, "");
+        assert!(!get_body.is_empty());
+
+        let head = exchange(&state, "HEAD /plain/ HTTP/1.1\r\n\r\n");
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+        let post = exchange(&state, "POST /plain/ HTTP/1.1\r\n\r\n");
+        assert!(post.starts_with("HTTP/1.1 405 "), "{post}");
+    }
+
+    #[test]
+    fn a_redirect_only_change_reloads() {
+        let state = redirect_site_state();
+        let before = state.last_output.lock().unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_site_redirects");
+        let mut after = crate::render::render_site(&TwylaContext::new(root, None).unwrap());
+        assert_eq!(Published::of(&before), Published::of(&after));
+        {
+            let site = after.as_mut().unwrap();
+            let mut doc = site.all.get_mut("moved/index.html").unwrap();
+            let Output::Doc(doc) = &mut *doc else {
+                panic!("not a doc")
+            };
+            doc.meta.as_mut().unwrap().redirect_status = crate::redirect::RedirectStatus(302);
+        }
+        assert_ne!(Published::of(&before), Published::of(&after));
     }
 
     fn changed(paths: &[PathBuf]) -> ChangedPaths {

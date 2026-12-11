@@ -1,3 +1,4 @@
+#import "/templates/page.typ": page-template
 #set document(
   title: "PointX <paper>",
   kind: "paper",
@@ -5,5 +6,6 @@
   extra: (venue: "SIGGRAPH"),
   redirect: "https://pointx-paper.github.io/?a=1&b=2",
 )
+#show: page-template
 
-This body is rendered but never shipped.
+This body is rendered by the template.

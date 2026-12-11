@@ -101,9 +101,17 @@ A page can also stand in for content hosted elsewhere. With `redirect` set, it s
 )
 ```
 
-Twyla collects every redirect into a `_redirects` file at the output root, which Cloudflare Pages and Netlify turn into real HTTP redirects (`twyla serve` does too). If your `static/` already has a `_redirects`, your rules are kept first and Twyla's are appended. Listings can link straight to `doc.redirect` when it isn't `none`.
+Twyla collects every redirect into a `_redirects` file at the output root. On Cloudflare Pages, those rules make the old URL answer with a real HTTP redirect (and `twyla serve` does the same locally). If your `static/` already has a `_redirects`, your rules are kept first and Twyla's are appended. Listings can link straight to `doc.redirect` when it isn't `none`. The target must be an absolute URL (`https://…`) or a root-relative path (`/…`).
 
-The page itself is still rendered by your template, so hosts without `_redirects` support need a client-side redirect in its HTML. Add `#redirect-head()` inside your template's `<head>`: on a redirecting page it adds a meta refresh, a canonical link and a `noindex` tag, and on any other page it adds nothing. Alternatively, render `#redirect-page()`, a complete minimal redirect page. A page without a template of its own gets `redirect-page()` automatically. Twyla warns at build time when a redirecting page's HTML is missing the refresh or canonical tag.
+Other hosts read `_redirects` differently or not at all. Netlify, for example, serves the page's own file in preference to a non-forced rule and has no 307. So the page itself, which your templates render like any other page, should redirect too. Twyla never adds markup to a page. Instead, it warns at build time when a redirecting page's HTML lacks these tags, which belong in your template's `<head>`:
+
+```typ
+if document.redirect != none {
+  html.meta(http-equiv: "refresh", content: "0; url=" + document.redirect)
+  html.link(rel: "canonical", href: document.redirect)
+  html.meta(name: "robots", content: "noindex")
+}
+```
 
 For the purpose of theming you can also add a SCSS file and [some HTML](https://typst.app/docs/reference/html):
 

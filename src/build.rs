@@ -18,7 +18,9 @@
 //! serialization and emit.
 //!
 //! No cleaning of the output dir, no dependency tracking. Stale files from
-//! prior builds remain unless you `rm -rf` first. Revisit once we're confident
+//! prior builds remain unless you `rm -rf` first, with one exception: a
+//! `_redirects` that twyla generated (see [`crate::redirect::remove_stale`])
+//! is removed once the site has no redirects left. Revisit once we're confident
 //! about a stable dir layout.
 
 use std::io;
@@ -72,6 +74,14 @@ pub fn run(build: Build) -> Result<BuildSummary, BuildError> {
                     context: "writing site outputs".to_string(),
                     source: e,
                 })?;
+            crate::redirect::remove_stale(
+                &build.output_dir,
+                outputs.get(crate::redirect::REDIRECTS_PATH).is_some(),
+            )
+            .map_err(|e| BuildError::Io {
+                context: "removing a stale generated _redirects".to_string(),
+                source: e,
+            })?;
             Ok(outputs)
         })
         .map_err(|e| BuildError::Io {

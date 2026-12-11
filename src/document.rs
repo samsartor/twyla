@@ -7,7 +7,7 @@ use comemo::{Track, Tracked};
 use ecow::{EcoString, eco_vec};
 use iddqd::IdHashItem;
 use sha2::{Digest, Sha256};
-use typst::diag::{At as _, SourceDiagnostic, SourceResult, bail};
+use typst::diag::{At as _, SourceDiagnostic, SourceResult};
 use typst::engine::Engine;
 use typst::foundations::{
     Array, AutoValue, Binding, Content, Context, Datetime, Dict, Func, IntoValue as _,
@@ -18,6 +18,7 @@ use typst::introspection::{History, Introspect, Introspector, Location};
 use typst::syntax::{FileId, Span};
 
 use crate::project::{TwylaContext, present_output};
+use crate::redirect::{Redirect, RedirectStatus};
 
 /// Defines a page of the website.
 ///
@@ -101,25 +102,32 @@ pub struct TwylaDocument {
 
     /// Send visitors of this page somewhere else. The page still exists as far
     /// as the site is concerned — it keeps its `title`, `date`, `kind`, `extra`
-    /// and its row in [`documents`] — but its URL redirects to this target, an
-    /// absolute URL (`"https://example.org/project"`) or a root-relative path
-    /// (`"/new-home/"`).
+    /// and its row in [`documents`] — but its URL redirects to this target:
+    /// an absolute URL with a scheme and host (`"https://example.org/project"`)
+    /// or a root-relative path (`"/new-home/"`). Relative targets (`"next"`)
+    /// and targets with whitespace or control characters are rejected. The
+    /// target is normalized once (percent-encoded, `.`/`..` resolved, a bare
+    /// host gains its `/`), and that form is what `document.redirect` reads
+    /// back.
     ///
     /// For a redirecting page twyla:
     ///
-    /// - renders the page's template as usual. A template should put
-    ///   [`redirect-head`] in its `<head>` (an instant
-    ///   `<meta http-equiv="refresh">`, a canonical link and `noindex`), or
-    ///   render [`redirect-page`] instead, so any static host follows the
-    ///   redirect; twyla warns about a redirecting page whose HTML lacks the
-    ///   refresh or canonical tag. A page *without* a template (its body
-    ///   doesn't produce its own `<html>` root) renders `redirect-page` by
-    ///   default, and its body is not rendered;
-    /// - adds a rule to `_redirects` at the output root (the format Cloudflare
-    ///   Pages and Netlify read) so those hosts answer with a real HTTP
-    ///   redirect. A `static/_redirects` you supply is kept, with twyla's rules
-    ///   appended after yours (the first matching rule wins, so yours take
-    ///   precedence);
+    /// - renders the page with the site's own templates, exactly like any
+    ///   other page. Twyla never adds markup to it. So that static hosts
+    ///   without `_redirects` support still follow it, the template's
+    ///   `<head>` should carry, when `document.redirect != none`,
+    ///   `<meta http-equiv="refresh" content="0; url=TARGET">`,
+    ///   `<link rel="canonical" href="TARGET">` and
+    ///   `<meta name="robots" content="noindex">`. Twyla warns
+    ///   (`redirect-refresh`, `redirect-canonical`) when the refresh or
+    ///   canonical tag is missing or points elsewhere;
+    /// - adds a rule to `_redirects` at the output root. On Cloudflare Pages
+    ///   that rule makes the URL answer with a real HTTP redirect. A
+    ///   `static/_redirects` you supply is kept, with twyla's rules appended
+    ///   after yours (the first matching rule wins, so yours take
+    ///   precedence). Other hosts read `_redirects` differently (Netlify, for
+    ///   one, serves an existing file over a non-forced rule and has no
+    ///   307), so there the page's own refresh tag does the redirecting;
     /// - answers the page with a real redirect under `twyla serve`.
     ///
     /// Listings can link straight to the target via the `redirect` field of
@@ -214,13 +222,10 @@ pub fn request(
         draft: elem.draft.get(styles),
         redirect: elem.redirect.get_cloned(styles),
         redirect_status: elem.redirect_status.get(styles),
-        own_root: false,
         body: elem.body.clone(),
         source: elem.span().id(),
+        span: DeclSpan(elem.span()),
     };
-    if doc.redirect.is_some() {
-        doc.own_root = crate::compile::realizes_own_root(engine, &doc.body)?;
-    }
 
     let policy = elem.output.get_cloned(styles);
     let raw = match policy {
@@ -282,40 +287,6 @@ cast! {
     v: Func => Self::Derive(v),
 }
 
-/// A [`TwylaDocument::redirect`] target. Validated on cast: it ends up as one
-/// whitespace-separated field of a `_redirects` line, so it must be non-empty
-/// and free of whitespace.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Redirect(pub EcoString);
-
-cast! {
-    Redirect,
-    self => self.0.into_value(),
-    v: EcoString => {
-        if v.is_empty() {
-            bail!("redirect target must not be empty");
-        }
-        if v.chars().any(char::is_whitespace) {
-            bail!("redirect target must not contain whitespace");
-        }
-        Self(v)
-    },
-}
-
-/// A [`TwylaDocument::redirect_status`]: one of the redirect codes static hosts
-/// accept in `_redirects`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RedirectStatus(pub u16);
-
-cast! {
-    RedirectStatus,
-    self => (self.0 as i64).into_value(),
-    v: i64 => match v {
-        301 | 302 | 307 | 308 => Self(v as u16),
-        _ => bail!("redirect status must be 301, 302, 307, or 308"),
-    },
-}
-
 /// The directory portion of an output path — everything before the last `/`, or
 /// `""` for a root-level output. Anchors a relative child `output:` on the
 /// enclosing page's directory.
@@ -373,12 +344,6 @@ pub struct ResolvedDocument {
     pub redirect: Option<Redirect>,
     /// The redirect's HTTP status; meaningless when `redirect` is `None`.
     pub redirect_status: RedirectStatus,
-    /// Whether `body` realizes to its own `<html>` root — i.e. the page has a
-    /// template of its own. A redirecting page without one renders twyla's
-    /// default redirect page ([`crate::redirect::page`]) instead of typst's
-    /// default `<html>` wrapper. Only computed for redirecting pages (`false`
-    /// otherwise), since it costs a realization.
-    pub own_root: bool,
     pub body: Content,
     /// The file this page came from — for the duplicate-output diagnostic.
     /// `None` for a document built from a detached span. Documents are
@@ -386,6 +351,27 @@ pub struct ResolvedDocument {
     /// `.typ` files are already typst dependencies, so no mtime tracking is
     /// needed here.
     pub source: Option<FileId>,
+    /// Where the document was declared, for diagnostics about it (e.g.
+    /// [`crate::lint`] warnings): an inline `#document(..)[..]`'s own span.
+    /// Detached for a file page, whose diagnostics point into `source`.
+    pub span: DeclSpan,
+}
+
+/// A [`ResolvedDocument::span`]: for diagnostics only, so it never makes two
+/// documents differ. Every `DeclSpan` equals every other and hashes to
+/// nothing, so the same document declared twice (shown and `.url()`ed) still
+/// dedups to one.
+#[derive(Clone, Copy, Debug)]
+pub struct DeclSpan(pub Span);
+
+impl PartialEq for DeclSpan {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Hash for DeclSpan {
+    fn hash<H: Hasher>(&self, _: &mut H) {}
 }
 
 impl IdHashItem for ResolvedDocument {

@@ -13,7 +13,7 @@ use typst::World;
 use typst::diag::{HintedString, Severity, SourceDiagnostic, SourceResult, StrResult, Warned};
 use typst::foundations::{
     BundlePath, Content, Context, Dynamic, IntoValue, Label, NativeElement, Output, Selector,
-    Smart, Str, StyleChain, Styles, Target, TargetElem, Value,
+    SequenceElem, Smart, Str, StyleChain, StyledElem, Styles, Target, TargetElem, Value,
 };
 use typst::syntax::{FileId, Span, VirtualPath};
 use typst_bundle::Bundle;
@@ -28,11 +28,12 @@ use typst_utils::Protected;
 
 use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
 use crate::document::{
-    DOCUMENTS_LIST_KEY, DocumentAtIntrospect, DocumentOutput, DocumentsArrayIntrospect,
-    RedirectStatus, ResolvedDocument, ResolvedDocumentIntrospect, TwylaDocument, derive_output,
+    DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentOutput, DocumentsArrayIntrospect,
+    ResolvedDocument, ResolvedDocumentIntrospect, TwylaDocument, derive_output,
 };
 use crate::progress;
 use crate::project::{TwylaContext, present_output};
+use crate::redirect::{Redirect, RedirectStatus};
 use crate::resolver::Resolver;
 
 /// The product of one bundle compile, consumed by [`crate::render`] to assemble
@@ -615,41 +616,78 @@ fn hinted_error(span: Span, err: HintedString) -> EcoVec<SourceDiagnostic> {
     eco_vec![diag]
 }
 
-/// Whether a page's realized top-level children are exactly one `<html>`
-/// element: the page supplies its own document root (a template), so typst
-/// won't wrap it in its default one. Mirrors typst-html's `finalize_dom`.
-fn has_html_root(children: &[(&Content, StyleChain)]) -> bool {
-    let mut elems = children
-        .iter()
-        .filter(|(c, _)| !c.is::<typst_library::introspection::TagElem>());
-    matches!(
-        (elems.next(), elems.next()),
-        (Some((c, _)), None)
-            if c.to_packed::<typst_html::HtmlElem>()
-                .is_some_and(|e| e.tag == typst_html::tag::html)
-    )
+/// A page's twyla `document` fields as read off its style chains, later
+/// chains overriding earlier ones. See [`harvest_metadata`].
+struct Harvest {
+    output: DocumentOutput,
+    title: Option<Content>,
+    date: Option<typst::foundations::Datetime>,
+    description: Option<Content>,
+    kind: Option<EcoString>,
+    extra: Value,
+    draft: bool,
+    redirect: Option<Redirect>,
+    redirect_status: RedirectStatus,
 }
 
-/// Whether `body`, realized as its own document, supplies its own `<html>`
-/// root (see [`has_html_root`]). Used for inline documents, whose bodies
-/// aren't realized by the metadata harvest.
-pub(crate) fn realizes_own_root(engine: &mut Engine, body: &Content) -> SourceResult<bool> {
-    let base = StyleChain::new(&engine.library.styles);
-    let target = TargetElem::target.set(Target::Bundle).wrap();
-    let styles = base.chain(&target);
-    let style_map = styles.to_map().outside();
-    let styles = StyleChain::new(&style_map);
-    let arenas = Arenas::default();
-    let mut info = DocumentInfo::default();
-    let children = (engine.library.routines.realize)(
-        RealizationKind::Document { info: &mut info },
-        engine,
-        &mut Locator::root().split(),
-        &arenas,
-        body,
-        styles,
-    )?;
-    Ok(has_html_root(&children))
+impl Default for Harvest {
+    fn default() -> Self {
+        Self {
+            output: DocumentOutput::Auto,
+            title: None,
+            date: None,
+            description: None,
+            kind: None,
+            extra: Value::None,
+            draft: false,
+            redirect: None,
+            redirect_status: RedirectStatus(302),
+        }
+    }
+}
+
+impl Harvest {
+    fn absorb(&mut self, cs: StyleChain) {
+        if cs.has(TwylaDocument::output) {
+            self.output = cs.get_cloned(TwylaDocument::output);
+        }
+        if cs.has(TwylaDocument::title) {
+            self.title = cs.get_cloned(TwylaDocument::title);
+        }
+        if cs.has(TwylaDocument::date) {
+            self.date = cs.get_cloned(TwylaDocument::date);
+        }
+        if cs.has(TwylaDocument::description) {
+            self.description = cs.get_cloned(TwylaDocument::description);
+        }
+        if cs.has(TwylaDocument::kind) {
+            self.kind = cs.get_cloned(TwylaDocument::kind).custom();
+        }
+        if cs.has(TwylaDocument::extra) {
+            self.extra = cs.get_cloned(TwylaDocument::extra);
+        }
+        self.draft = cs.get(TwylaDocument::draft);
+        if cs.has(TwylaDocument::redirect) {
+            self.redirect = cs.get_cloned(TwylaDocument::redirect);
+        }
+        self.redirect_status = cs.get(TwylaDocument::redirect_status);
+    }
+}
+
+/// Call `f` with the styles in force at the very end of `content`: its
+/// [`StyledElem`] layers along the path to its last piece. A top-level
+/// `#set` rule styles everything after it in the file, so this chain carries
+/// every file-level rule even when no content follows them.
+fn with_tail_styles(content: &Content, styles: StyleChain, f: &mut dyn FnMut(StyleChain)) {
+    if let Some(styled) = content.to_packed::<StyledElem>() {
+        return with_tail_styles(&styled.child, styles.chain(&styled.styles), f);
+    }
+    if let Some(seq) = content.to_packed::<SequenceElem>()
+        && let Some(last) = seq.children.last()
+    {
+        return with_tail_styles(last, styles, f);
+    }
+    f(styles)
 }
 
 /// Harvest each page's twyla `document` fields from its body's resolved style
@@ -682,41 +720,25 @@ fn harvest_metadata(
 
     // Read twyla's `document` fields off the folded child style chains.
     // Each top-of-file `#set document(..)` applies to subsequent siblings,
-    // so any realized child carries the page-level values.
-    let mut output = DocumentOutput::Auto;
-    let mut title = None;
-    let mut date = None;
-    let mut description = None;
-    let mut kind = None;
-    let mut extra = Value::None;
-    let mut draft = false;
-    let mut redirect = None;
-    let mut redirect_status = RedirectStatus(302);
+    // so any realized child carries the page-level values. A file holding
+    // nothing but `#set document(..)` realizes to no children at all, so the
+    // styles in force at the very end of the body are read too.
+    let mut fields = Harvest::default();
     for (_, cs) in &children {
-        if cs.has(TwylaDocument::output) {
-            output = cs.get_cloned(TwylaDocument::output);
-        }
-        if cs.has(TwylaDocument::title) {
-            title = cs.get_cloned(TwylaDocument::title);
-        }
-        if cs.has(TwylaDocument::date) {
-            date = cs.get_cloned(TwylaDocument::date);
-        }
-        if cs.has(TwylaDocument::description) {
-            description = cs.get_cloned(TwylaDocument::description);
-        }
-        if cs.has(TwylaDocument::kind) {
-            kind = cs.get_cloned(TwylaDocument::kind).custom();
-        }
-        if cs.has(TwylaDocument::extra) {
-            extra = cs.get_cloned(TwylaDocument::extra);
-        }
-        draft = cs.get(TwylaDocument::draft);
-        if cs.has(TwylaDocument::redirect) {
-            redirect = cs.get_cloned(TwylaDocument::redirect);
-        }
-        redirect_status = cs.get(TwylaDocument::redirect_status);
+        fields.absorb(*cs);
     }
+    with_tail_styles(&body, styles, &mut |cs| fields.absorb(cs));
+    let Harvest {
+        output,
+        title,
+        date,
+        description,
+        kind,
+        extra,
+        draft,
+        redirect,
+        redirect_status,
+    } = fields;
     // An explicit `output` is resolved relative to the source's folder stem
     // (leading `/` = bundle root); an `auto` output derives from the source path.
     let source = id.vpath().get_with_slash();
@@ -729,11 +751,11 @@ fn harvest_metadata(
             .unwrap_or_else(|| EcoString::from(ctx.default_kind(id.vpath().get_with_slash()))),
         extra,
         draft,
-        own_root: redirect.is_some() && has_html_root(&children),
         redirect,
         redirect_status,
         body,
         source: Some(id),
+        span: DeclSpan(Span::detached()),
     };
     let output = match output {
         DocumentOutput::Fixed(raw) => ctx.resolve_document_output(source, &raw).map_err(|msg| {
@@ -766,13 +788,6 @@ fn harvest_metadata(
 fn build_content(files: &[ResolvedDocument], resolver: &Resolver) -> Content {
     let mut bodies = Vec::new();
     for doc in files {
-        // A redirecting page without a template of its own renders the default
-        // redirect page, which carries none of the body's `#set document(..)`
-        // rules: re-apply all of its metadata, as for a discovered document.
-        if let Some(page) = default_redirect_page(doc) {
-            bodies.push(page);
-            continue;
-        }
         // Re-apply the *derived* output onto the page body so the page can read
         // it back (`#context document.output`). Without this the page sees only
         // the `auto` default — the derivation happens Rust-side in
@@ -805,30 +820,10 @@ fn build_content(files: &[ResolvedDocument], resolver: &Resolver) -> Content {
 /// the body as a style map so `#context document.*` resolves inside it exactly
 /// as on a full-file page.
 fn discovered_sibling(doc: &ResolvedDocument) -> Content {
-    if let Some(page) = default_redirect_page(doc) {
-        return page;
-    }
     wrap_document(
         &doc.output,
         doc.body.clone().styled_with_map(metadata_styles(doc)),
     )
-}
-
-/// Twyla's default template for a redirecting page: when `doc` redirects and
-/// its body has no `<html>` root of its own (so typst would wrap it in its
-/// default page), it renders [`crate::redirect::page`] instead. The body is
-/// not rendered. A page *with* a template is left alone: the template decides
-/// (`redirect-head()` / `redirect-page()`), and [`crate::lint`] checks it.
-fn default_redirect_page(doc: &ResolvedDocument) -> Option<Content> {
-    let target = doc.redirect.as_ref()?;
-    if doc.own_root {
-        return None;
-    }
-    let page = crate::redirect::page(&target.0, doc.title.as_ref());
-    Some(wrap_document(
-        &doc.output,
-        page.styled_with_map(metadata_styles(doc)),
-    ))
 }
 
 /// Every twyla `document` field of `doc` as a style map, so `#context

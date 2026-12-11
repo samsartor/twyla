@@ -164,7 +164,7 @@ pub enum Output {
     },
     Static(String, PathBuf),
     /// A file twyla generates from the whole site rather than from one page or
-    /// asset — today only `_redirects` (see [`REDIRECTS_PATH`]).
+    /// asset — today only `_redirects` (see [`crate::redirect::REDIRECTS_PATH`]).
     Generated {
         path: String,
         bytes: Bytes,
@@ -599,7 +599,7 @@ impl RenderWorld {
         }
 
         // Lint every page's final HTML. Warnings only: a lint never fails
-        // the build.
+        // the build. A warning's span is only looked up once a lint fires.
         let lint_warnings: Vec<SourceDiagnostic> = all
             .iter()
             .filter_map(|out| match out {
@@ -607,8 +607,13 @@ impl RenderWorld {
                 _ => None,
             })
             .flat_map(|(d, meta)| {
-                let page = crate::lint::Page::new(&d.output_path, &d.html, meta);
-                crate::lint::lint_page(&page, crate::lint::page_span(&diag_world, meta))
+                let page = crate::lint::Page::new(
+                    &d.output_path,
+                    &d.html,
+                    meta,
+                    self.ctx.base_url.as_deref(),
+                );
+                crate::lint::lint_page(&page, || crate::lint::page_span(&diag_world, meta))
             })
             .collect();
         self.progress
@@ -650,7 +655,7 @@ impl RenderWorld {
             }
         }
 
-        add_redirects_file(&mut all)?;
+        add_redirects_file(&mut all, &diag_world)?;
 
         if all.is_empty() {
             return Err(plain_err(
@@ -663,58 +668,46 @@ impl RenderWorld {
     }
 }
 
-/// The output-root file collecting every page's
-/// [`redirect`](crate::document::TwylaDocument::redirect), in the
-/// `/from to status` format Cloudflare Pages and Netlify read.
-pub const REDIRECTS_PATH: &str = "_redirects";
+/// Collect every redirecting page into one
+/// [`REDIRECTS_PATH`](crate::redirect::REDIRECTS_PATH) output (see
+/// [`crate::redirect::file_text`]). A `static/_redirects` is kept, verbatim
+/// and first, with twyla's rules appended after it: Cloudflare Pages applies
+/// the first matching rule, so hand-written rules win. With no redirecting
+/// page, a static `_redirects` ships untouched.
+fn add_redirects_file(all: &mut IdHashMap<Output>, world: &DiagWorld) -> Result<(), RenderError> {
+    use crate::redirect::{REDIRECTS_PATH, file_text, rules};
 
-/// The URL paths a page at bundle `output` is reachable at, for `_redirects`:
-/// `blog/post/index.html` → `/blog/post/` and `/blog/post`; `index.html` → `/`;
-/// any other file → itself.
-pub fn redirect_sources(output: &str) -> Vec<String> {
-    if output == "index.html" {
-        return vec!["/".to_string()];
+    let mut lines = Vec::new();
+    let mut errors = Vec::new();
+    for out in all.iter() {
+        let Output::Doc(d) = out else { continue };
+        let Some(meta) = &d.meta else { continue };
+        let Some(target) = &meta.redirect else {
+            continue;
+        };
+        match rules(&d.output_path, target, meta.redirect_status) {
+            Ok(rules) => lines.extend(rules),
+            Err(msg) => errors.push(
+                SourceDiagnostic::error(
+                    crate::lint::page_span(world, meta),
+                    format!("can't write a `_redirects` rule for this page: {msg}"),
+                )
+                .with_hint("give the page an `output:` path without these characters"),
+            ),
+        }
     }
-    match output.strip_suffix("/index.html") {
-        Some(dir) => vec![format!("/{dir}/"), format!("/{dir}")],
-        None => vec![format!("/{output}")],
+    if !errors.is_empty() {
+        return Err(compile_err(world, &errors));
     }
-}
-
-/// Collect every redirecting page into one [`REDIRECTS_PATH`] output. A
-/// `static/_redirects` is kept, verbatim and first, with twyla's rules
-/// appended after it: hosts apply the first matching rule, so hand-written
-/// rules win. With no redirecting page, a static `_redirects` ships untouched.
-fn add_redirects_file(all: &mut IdHashMap<Output>) -> Result<(), RenderError> {
-    let mut rules: Vec<String> = all
-        .iter()
-        .filter_map(|out| match out {
-            Output::Doc(d) => d.meta.as_ref().map(|meta| (&d.output_path, meta)),
-            _ => None,
-        })
-        .filter_map(|(output, meta)| Some((output, meta.redirect.as_ref()?, meta.redirect_status)))
-        .flat_map(|(output, target, status)| {
-            redirect_sources(output)
-                .into_iter()
-                .map(move |from| format!("{from} {} {}", target.0, status.0))
-        })
-        .collect();
-    if rules.is_empty() {
+    if lines.is_empty() {
         return Ok(());
     }
-    rules.sort();
+    lines.sort();
 
-    let mut text = String::new();
-    match all.remove(REDIRECTS_PATH) {
-        Some(Output::Static(_, src)) => {
-            let existing = fs::read_to_string(&src).map_err(|e| {
-                setup_err(format!("reading {} to merge redirects: {e}", src.display()))
-            })?;
-            text.push_str(&existing);
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-        }
+    let existing = match all.remove(REDIRECTS_PATH) {
+        Some(Output::Static(_, src)) => Some(fs::read_to_string(&src).map_err(|e| {
+            setup_err(format!("reading {} to merge redirects: {e}", src.display()))
+        })?),
         Some(other) => {
             let path = other.key().to_string();
             all.insert_unique(other).ok();
@@ -726,16 +719,11 @@ fn add_redirects_file(all: &mut IdHashMap<Output>) -> Result<(), RenderError> {
                 RenderErrorKind::Bundle,
             ));
         }
-        None => {}
-    }
-    text.push_str("# Generated by twyla from `document(redirect: ..)`.\n");
-    for rule in rules {
-        text.push_str(&rule);
-        text.push('\n');
-    }
+        None => None,
+    };
     all.insert_unique(Output::Generated {
         path: REDIRECTS_PATH.to_string(),
-        bytes: Bytes::new(text.into_bytes()),
+        bytes: Bytes::new(file_text(existing.as_deref(), &lines).into_bytes()),
     })
     .ok();
     Ok(())
@@ -792,7 +780,6 @@ pub fn install_stdlib(library: &mut Library, reflect: bool, test_examples: bool)
     crate::document::install(global);
     crate::asset::install(global);
     crate::content::install(global);
-    crate::redirect::install(global);
     if reflect {
         crate::reflect::install(global);
     }
