@@ -1,6 +1,6 @@
 //! Output manifests — the set of file keys a build produces, as a plain
 //! `HashSet<String>` of root-relative, `/`-separated keys (no leading slash —
-//! the form [`twyla_html::html::resolve`] produces).
+//! the form [`twyla_html::resolve`] produces).
 //!
 //! The link audit checks every referenced URL against a manifest: twyla's own
 //! (must be self-contained, no borrowing from `public/`) and the zola ground

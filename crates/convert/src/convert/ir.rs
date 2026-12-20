@@ -9,12 +9,12 @@
 //! Supporting another SSG means writing another frontend that targets this same
 //! IR; the renderer is reused. The IR is intentionally a shallow tree of
 //! [`Block`]/[`Inline`] nodes — the common core is CommonMark, shortcodes are a
-//! generic `name + args + body`, and HTML reuses [`twyla_html::html::Node`].
+//! generic `name + args + body`, and HTML reuses [`twyla_html::Node`].
 
 use std::fmt::Write as _;
 
 use twyla_core::slug::hugo_slugify;
-use twyla_html::html::Node as HtmlNode;
+use twyla_html::Node as HtmlNode;
 
 /// Per-column table alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

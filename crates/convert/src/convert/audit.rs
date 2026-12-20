@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::convert::report::Finding;
 use twyla_html::diff::{RelaxConfig, RelaxationRule};
-use twyla_html::html::{self, Element, LinkClass, Node};
+use twyla_html::{self as html, Element, LinkClass, Node};
 use twyla_render::project::TwylaContext;
 
 /// A page to audit: its manifest key (the base for relative-URL resolution)
@@ -234,7 +234,7 @@ fn show_attr(v: Option<&String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use twyla_html::html::parse_html;
+    use twyla_html::parse_html;
 
     fn manifest(keys: &[&str]) -> HashSet<String> {
         keys.iter().map(|s| s.to_string()).collect()

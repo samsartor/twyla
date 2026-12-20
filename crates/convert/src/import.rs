@@ -34,7 +34,7 @@ use serde_yaml;
 use unscanny::Scanner;
 
 use crate::convert::ir::{self, Align, Block, Content, Inline};
-use twyla_html::html;
+use twyla_html as html;
 
 /// Convert a zola markdown source into a typst draft.
 ///

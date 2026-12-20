@@ -16,14 +16,17 @@
 
 pub mod build;
 
-pub use twyla_convert::{convert, import};
+pub use twyla_convert as convert;
+pub use twyla_convert::import;
 pub use twyla_core::slug;
-pub use twyla_html::{diff, html};
+pub use twyla_html as html;
+pub use twyla_html::diff;
 pub use twyla_render::{
     asset, cache, compile, content, document, examples, lint, progress, project, redirect, reflect,
     render, resolver, rules,
 };
-pub use twyla_serve::{serve, session};
+pub use twyla_serve as serve;
+pub use twyla_serve::session;
 pub use twyla_watch::{ledger, watch};
 
 #[cfg(test)]
