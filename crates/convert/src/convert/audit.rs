@@ -23,9 +23,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::convert::report::Finding;
-use crate::diff::{RelaxConfig, RelaxationRule};
-use crate::html::{self, Element, LinkClass, Node};
-use crate::project::TwylaContext;
+use twyla_core::project::TwylaContext;
+use twyla_html::diff::{RelaxConfig, RelaxationRule};
+use twyla_html::html::{self, Element, LinkClass, Node};
 
 /// A page to audit: its manifest key (the base for relative-URL resolution)
 /// plus its parsed tree.
@@ -234,7 +234,7 @@ fn show_attr(v: Option<&String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::html::parse_html;
+    use twyla_html::html::parse_html;
 
     fn manifest(keys: &[&str]) -> HashSet<String> {
         keys.iter().map(|s| s.to_string()).collect()
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn pre_attr_drift_warns_once() {
         use crate::convert::report::Severity;
-        use crate::diff::Matcher;
+        use twyla_html::diff::Matcher;
 
         let cfg = RelaxConfig::new().relax(Matcher::Tag("pre".into()), RelaxationRule::TextOnly);
         // Zola's <pre> carries a theme background/color; twyla's doesn't (fixed

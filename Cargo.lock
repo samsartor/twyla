@@ -5450,27 +5450,19 @@ dependencies = [
  "clap",
  "comemo",
  "hex",
- "html5ever",
- "iddqd",
  "image",
  "notify",
- "owo-colors",
- "pulldown-cmark",
- "pulldown-cmark-to-cmark",
- "serde_yaml",
  "tempfile",
  "tokio",
- "toml 0.9.12+spec-1.1.0",
+ "twyla-convert",
  "twyla-core",
  "twyla-html",
  "twyla-render",
  "twyla-serve",
  "twyla-watch",
  "typst",
- "typst-html",
  "typst-kit",
  "typst-timing",
- "unscanny",
 ]
 
 [[package]]
@@ -5570,6 +5562,25 @@ dependencies = [
  "typst-svg",
  "typst-syntax",
  "typst-utils",
+]
+
+[[package]]
+name = "twyla-convert"
+version = "0.1.0"
+dependencies = [
+ "html5ever",
+ "iddqd",
+ "owo-colors",
+ "pulldown-cmark",
+ "pulldown-cmark-to-cmark",
+ "serde_yaml",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "twyla-core",
+ "twyla-html",
+ "twyla-render",
+ "typst-html",
+ "unscanny",
 ]
 
 [[package]]

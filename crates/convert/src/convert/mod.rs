@@ -16,10 +16,10 @@ pub mod zola;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use crate::diff::{Matcher, RelaxConfig, RelaxationRule, diff};
-use crate::html::{parse_html, rewrite_own_page_anchor_hrefs};
-use crate::project::TwylaContext;
-use crate::render::render_site;
+use twyla_core::project::TwylaContext;
+use twyla_html::diff::{Matcher, RelaxConfig, RelaxationRule, diff};
+use twyla_html::html::{parse_html, rewrite_own_page_anchor_hrefs};
+use twyla_render::render::render_site;
 
 use report::Finding;
 

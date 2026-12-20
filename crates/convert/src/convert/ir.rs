@@ -9,12 +9,12 @@
 //! Supporting another SSG means writing another frontend that targets this same
 //! IR; the renderer is reused. The IR is intentionally a shallow tree of
 //! [`Block`]/[`Inline`] nodes — the common core is CommonMark, shortcodes are a
-//! generic `name + args + body`, and HTML reuses [`crate::html::Node`].
+//! generic `name + args + body`, and HTML reuses [`twyla_html::html::Node`].
 
 use std::fmt::Write as _;
 
-use crate::html::Node as HtmlNode;
-use crate::slug::hugo_slugify;
+use twyla_core::slug::hugo_slugify;
+use twyla_html::html::Node as HtmlNode;
 
 /// Per-column table alignment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +121,7 @@ pub enum Block {
 pub fn render(blocks: &[Block]) -> String {
     Renderer {
         prefix: "",
-        slug: crate::slug::slugify,
+        slug: twyla_core::slug::slugify,
         base_url: None,
     }
     .render_blocks(blocks)

@@ -15,9 +15,8 @@
 //! - [`cache`] — the on-disk asset cache under `.twyla/cache`.
 
 pub mod build;
-pub mod convert;
-pub mod import;
 
+pub use twyla_convert::{convert, import};
 pub use twyla_core::{project, slug};
 pub use twyla_html::{diff, html};
 pub use twyla_render::{

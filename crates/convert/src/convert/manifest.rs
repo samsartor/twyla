@@ -1,6 +1,6 @@
 //! Output manifests — the set of file keys a build produces, as a plain
 //! `HashSet<String>` of root-relative, `/`-separated keys (no leading slash —
-//! the form [`crate::html::resolve`] produces).
+//! the form [`twyla_html::html::resolve`] produces).
 //!
 //! The link audit checks every referenced URL against a manifest: twyla's own
 //! (must be self-contained, no borrowing from `public/`) and the zola ground
@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use crate::project::TwylaContext;
-use crate::render::Outputs;
+use twyla_core::project::TwylaContext;
+use twyla_render::render::Outputs;
 
 /// Twyla's own manifest — built without touching `public/`: every output key
 /// the compile produced (pages, assets, static files). Since `build` writes
@@ -47,7 +47,7 @@ fn collect_files(base: &Path, dir: &Path, out: &mut HashSet<String>) -> io::Resu
         } else if meta.is_file()
             && let Ok(rel) = path.strip_prefix(base)
         {
-            out.insert(crate::project::path_key(rel));
+            out.insert(twyla_core::project::path_key(rel));
         }
     }
     Ok(())
@@ -56,8 +56,8 @@ fn collect_files(base: &Path, dir: &Path, out: &mut HashSet<String>) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{Output, OutputDoc, Outputs};
     use iddqd::IdHashMap;
+    use twyla_render::render::{Output, OutputDoc, Outputs};
 
     #[test]
     fn twyla_manifest_collects_doc_and_static_keys() {
@@ -77,7 +77,7 @@ mod tests {
             meta: None,
         }))
         .unwrap();
-        for out in crate::render::static_outputs(&ctx).unwrap() {
+        for out in twyla_render::render::static_outputs(&ctx).unwrap() {
             all.insert_unique(out).unwrap();
         }
         let m = twyla(&Outputs { all });
