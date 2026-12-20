@@ -5446,14 +5446,12 @@ dependencies = [
 name = "twyla"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "clap",
  "comemo",
  "hex",
  "image",
  "notify",
  "tempfile",
- "tokio",
  "twyla-convert",
  "twyla-core",
  "twyla-html",
@@ -5608,10 +5606,12 @@ name = "twyla-render"
 version = "0.1.0"
 dependencies = [
  "ansi-to-html",
+ "base64 0.22.1",
  "comemo",
  "ecow",
  "hex",
  "iddqd",
+ "image",
  "indicatif",
  "percent-encoding",
  "rayon",
@@ -5620,6 +5620,7 @@ dependencies = [
  "sha2",
  "slug",
  "tempfile",
+ "tokio",
  "twyla-asset-image",
  "twyla-asset-js",
  "twyla-asset-sass",
@@ -5642,9 +5643,7 @@ dependencies = [
 name = "twyla-serve"
 version = "0.1.0"
 dependencies = [
- "comemo",
  "iddqd",
- "image",
  "indicatif",
  "owo-colors",
  "percent-encoding",
@@ -5652,7 +5651,6 @@ dependencies = [
  "twyla-core",
  "twyla-render",
  "twyla-watch",
- "typst",
 ]
 
 [[package]]

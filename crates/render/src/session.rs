@@ -1,32 +1,23 @@
-//! The dev server's persistent rebuild step.
-//!
-//! [`DevSession`] owns everything that survives between `twyla serve`
-//! recompiles — the [`RenderWorld`] (FileStore + comemo-cached typst state)
-//! and the asset/document [`Resolver`] — and exposes exactly one operation,
-//! [`rebuild`](DevSession::rebuild): invalidate, compile, and report both the
-//! result and the [`WatchSet`] of paths whose change should trigger the next
-//! rebuild, each with what this compile observed there.
-//!
-//! `serve`'s watcher thread is just `watcher.update(watch) → wait → rebuild`
-//! in a loop; tests drive the same `rebuild` by hand (edit a file, call it
-//! again), so what serve watches and how it recompiles are both testable
-//! without a file watcher or a socket.
+//! Incremental site rendering. Each attempt reports what it observed, even
+//! on failure, so a caller can watch the right paths and retry after edits.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::render::{Outputs, RenderError, RenderErrorKind, RenderWorld, plain_err};
+use crate::resolver::Resolver;
 use twyla_core::fs::ChangedPaths;
-pub use twyla_core::fs::{Stamp, WatchSet};
+#[cfg(test)]
+use twyla_core::fs::Stamp;
+use twyla_core::fs::WatchSet;
 use twyla_core::ledger::Dep;
 use twyla_core::project::{ContentScan, TwylaContext};
-use twyla_render::render::{Outputs, RenderError, RenderErrorKind, RenderWorld, plain_err};
-use twyla_render::resolver::Resolver;
 
-/// Persistent compile state for `twyla serve`. See the module docs.
-pub struct DevSession {
-    pub world: RenderWorld,
-    pub resolver: Resolver,
+/// A reusable Typst world and its asset cache for one project.
+pub struct RenderSession {
+    world: RenderWorld,
+    pub(crate) resolver: Resolver,
     /// The previous rebuild's watch set, unioned into the next one when that
-    /// rebuild fails (see [`rebuild`](Self::rebuild)).
+    /// rebuild fails (see [`render`](Self::render)).
     last_watch: WatchSet,
     /// Test hook: panic inside the next compile, after it has run, to
     /// exercise panic recovery.
@@ -34,13 +25,13 @@ pub struct DevSession {
     inject_panic: bool,
 }
 
-/// The outcome of one [`DevSession::rebuild`].
+/// The outcome of one [`RenderSession::render`].
 pub struct Rebuild {
     pub result: Result<Outputs, RenderError>,
     /// What to watch until the next rebuild. Computed whether or not the
     /// compile succeeded, so fixing an error is itself noticed.
     ///
-    /// The union of four sources, each explicit in [`DevSession::rebuild`]:
+    /// The union of four sources, each explicit in [`RenderSession::render`]:
     /// - every path the [`ContentScan`] observed (each directory under
     ///   `content/` and `static/` by its listing, the roots even when missing),
     ///   so creating or deleting a page or static file anywhere is noticed;
@@ -58,7 +49,7 @@ pub struct Rebuild {
     pub watch: WatchSet,
 }
 
-impl DevSession {
+impl RenderSession {
     pub fn new(ctx: &TwylaContext) -> Result<Self, RenderError> {
         Ok(Self {
             world: RenderWorld::new(ctx)?,
@@ -67,6 +58,22 @@ impl DevSession {
             #[cfg(test)]
             inject_panic: false,
         })
+    }
+
+    /// Project used by this session.
+    pub fn context(&self) -> &TwylaContext {
+        &self.world.ctx
+    }
+
+    /// Select where compilation progress is displayed.
+    pub fn set_progress(&mut self, progress: indicatif::MultiProgress) {
+        self.world.set_progress(progress);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn stats(&self) -> crate::resolver::ResolverStats {
+        self.resolver.stats
     }
 
     /// Recompile the site against the current disk state. The first call is
@@ -79,14 +86,14 @@ impl DevSession {
     /// [`age_caches`](Self::age_caches).
     /// `content/` and `static/` are rescanned every time, once, and that one
     /// scan feeds both the compile and the watch set.
-    pub fn rebuild(&mut self) -> Rebuild {
-        self.rebuild_after(&ChangedPaths::default())
+    pub fn render(&mut self) -> Rebuild {
+        self.render_after(&ChangedPaths::default())
     }
 
-    /// [`rebuild`](Self::rebuild) after the watcher reported `changed`: those
+    /// [`render`](Self::render) after the watcher reported `changed`: those
     /// files are read from disk again rather than trusted by their stamps
     /// (see [`RenderWorld::forget_reads`]).
-    pub fn rebuild_after(&mut self, changed: &ChangedPaths) -> Rebuild {
+    pub fn render_after(&mut self, changed: &ChangedPaths) -> Rebuild {
         self.world.forget_reads(changed);
         self.world.files.reset();
         // Start this compile's load log empty (a one-shot `compile_bundle`
@@ -244,9 +251,9 @@ mod tests {
             ("content/posts/2024/old.typ", "old"),
         ]);
         let content = ctx.content_dir();
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
 
-        let r1 = session.rebuild();
+        let r1 = session.render();
         let out1 = r1.result.unwrap();
         assert_eq!(
             doc_paths(&out1),
@@ -271,7 +278,7 @@ mod tests {
         assert!(r1.watch.contains(content.join("posts/first.typ")));
 
         write(dir.path(), "content/posts/second.typ", "second");
-        let r2 = session.rebuild();
+        let r2 = session.render();
         assert!(
             doc_paths(&r2.result.unwrap()).contains(&"posts/second/index.html".to_string()),
             "new nested page not picked up",
@@ -290,16 +297,16 @@ mod tests {
         ]);
         // Past the racy window, so the first read is reusable.
         std::thread::sleep(std::time::Duration::from_millis(100));
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
         let html = |r: Rebuild| r.result.unwrap().docs().next().unwrap().html.clone();
-        assert!(html(session.rebuild()).contains("aaa"));
-        assert!(html(session.rebuild()).contains("aaa"));
+        assert!(html(session.render()).contains("aaa"));
+        assert!(html(session.render()).contains("aaa"));
         write(dir.path(), "data.txt", "bbb");
-        assert!(html(session.rebuild()).contains("bbb"));
+        assert!(html(session.render()).contains("bbb"));
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(html(session.rebuild()).contains("bbb"));
+        assert!(html(session.render()).contains("bbb"));
         write(dir.path(), "data.txt", "ccc");
-        assert!(html(session.rebuild()).contains("ccc"));
+        assert!(html(session.render()).contains("ccc"));
     }
 
     /// A file the watcher reports changed is read again even if its stamp
@@ -313,27 +320,27 @@ mod tests {
             ("data.txt", "aaa"),
         ]);
         std::thread::sleep(std::time::Duration::from_millis(100));
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
         let html = |r: Rebuild| r.result.unwrap().docs().next().unwrap().html.clone();
-        assert!(html(session.rebuild()).contains("aaa"));
+        assert!(html(session.render()).contains("aaa"));
         let data = std::path::absolute(dir.path().join("data.txt")).unwrap();
 
         // Unreported, the cache is trusted (that's the point of it).
         session.world.tamper_cached_read(&data, b"zzz");
-        assert!(html(session.rebuild()).contains("zzz"));
+        assert!(html(session.render()).contains("zzz"));
 
         let named = ChangedPaths {
             paths: [data.clone()].into(),
             unknown: false,
         };
-        assert!(html(session.rebuild_after(&named)).contains("aaa"));
+        assert!(html(session.render_after(&named)).contains("aaa"));
 
         session.world.tamper_cached_read(&data, b"zzz");
         let unknown = ChangedPaths {
             unknown: true,
             ..Default::default()
         };
-        assert!(html(session.rebuild_after(&unknown)).contains("aaa"));
+        assert!(html(session.render_after(&unknown)).contains("aaa"));
     }
 
     /// A missing `content/` is still watched (polled), so creating it and its
@@ -342,8 +349,8 @@ mod tests {
     fn missing_content_dir_is_still_watched() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = TwylaContext::new(dir.path(), None).unwrap();
-        let mut session = DevSession::new(&ctx).unwrap();
-        let r = session.rebuild();
+        let mut session = RenderSession::new(&ctx).unwrap();
+        let r = session.render();
         assert!(r.result.is_err());
         assert!(r.watch.contains(ctx.content_dir()));
     }
@@ -357,9 +364,9 @@ mod tests {
             ("content/_lib.typ", "#let greet() = { oops-undefined }"),
         ]);
         let content = ctx.content_dir();
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
 
-        let r1 = session.rebuild();
+        let r1 = session.render();
         assert!(r1.result.is_err(), "expected a compile error");
         assert!(
             r1.watch.contains(content.join("main.typ")),
@@ -378,7 +385,7 @@ mod tests {
             "content/_lib.typ",
             "#let greet() = [hello-fixed]",
         );
-        let r2 = session.rebuild();
+        let r2 = session.render();
         let html = r2.result.unwrap().docs().next().unwrap().html.clone();
         assert!(html.contains("hello-fixed"), "{html}");
     }
@@ -397,8 +404,8 @@ mod tests {
             ),
             ("content/main.scss", ".a { color: "),
         ]);
-        let mut session = DevSession::new(&ctx).unwrap();
-        let r = session.rebuild();
+        let mut session = RenderSession::new(&ctx).unwrap();
+        let r = session.render();
         assert!(r.result.is_err(), "expected a sass error");
         assert!(
             r.watch.contains(ctx.content_dir().join("main.scss")),
@@ -419,8 +426,8 @@ mod tests {
             ("content/main.scss", "@use \"partial\";\n.a { color: red; }"),
             ("content/_partial.scss", ".b { color: "),
         ]);
-        let mut session = DevSession::new(&ctx).unwrap();
-        let r = session.rebuild();
+        let mut session = RenderSession::new(&ctx).unwrap();
+        let r = session.render();
         assert!(r.result.is_err(), "expected a sass error");
         assert!(
             r.watch.contains(ctx.content_dir().join("_partial.scss")),
@@ -439,9 +446,9 @@ mod tests {
             ("static/index.html", "<p>static</p>"),
             ("static/site.css", "body {}"),
         ]);
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
 
-        let r1 = session.rebuild();
+        let r1 = session.render();
         let err = r1.result.err().expect("expected an output conflict");
         assert!(err.to_string().contains("conflicts"), "{err}");
         assert!(matches!(
@@ -450,7 +457,7 @@ mod tests {
         ));
 
         std::fs::remove_file(dir.path().join("static/index.html")).unwrap();
-        let r2 = session.rebuild();
+        let r2 = session.render();
         let out = r2.result.unwrap();
         assert!(out.get("site.css").is_some());
         assert!(out.get("index.html").is_some());
@@ -461,8 +468,8 @@ mod tests {
     #[test]
     fn missing_static_dir_is_watched_as_missing() {
         let (ctx, _dir) = site(&[("content/main.typ", "home")]);
-        let mut session = DevSession::new(&ctx).unwrap();
-        let r = session.rebuild();
+        let mut session = RenderSession::new(&ctx).unwrap();
+        let r = session.render();
         assert!(r.result.is_ok());
         assert_eq!(r.watch.paths.get(&ctx.static_dir()), Some(&Stamp::Missing));
     }
@@ -481,9 +488,9 @@ mod tests {
         let content = ctx.content_dir();
         let link = content.join("posts/2024/broken.typ");
         std::os::unix::fs::symlink(dir.path().join("nowhere.typ"), &link).unwrap();
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
 
-        let r = session.rebuild();
+        let r = session.render();
         assert!(r.result.is_err(), "expected a scan error");
         for d in [
             content.clone(),
@@ -496,7 +503,7 @@ mod tests {
         assert_eq!(r.watch.paths.get(&link), Some(&Stamp::Missing));
 
         std::fs::remove_file(&link).unwrap();
-        assert!(session.rebuild().result.is_ok());
+        assert!(session.render().result.is_ok());
     }
 
     /// A failed rebuild never shrinks the watch set: whatever the previous
@@ -509,8 +516,8 @@ mod tests {
             ("content/_lib.typ", "#let x = [lib]"),
         ]);
         let lib = ctx.content_dir().join("_lib.typ");
-        let mut session = DevSession::new(&ctx).unwrap();
-        assert!(session.rebuild().watch.contains(&lib));
+        let mut session = RenderSession::new(&ctx).unwrap();
+        assert!(session.render().watch.contains(&lib));
 
         // Break main.typ before the import is reached.
         std::thread::sleep(Duration::from_millis(10));
@@ -519,7 +526,7 @@ mod tests {
             "content/main.typ",
             "#oops-undefined\n#import \"_lib.typ\": x",
         );
-        let r = session.rebuild();
+        let r = session.render();
         assert!(r.result.is_err());
         assert!(r.watch.contains(&lib), "{:?}", r.watch);
     }
@@ -539,13 +546,13 @@ mod tests {
             ),
         ]);
         let content = ctx.content_dir();
-        let mut session = DevSession::new(&ctx).unwrap();
-        let r1 = session.rebuild();
+        let mut session = RenderSession::new(&ctx).unwrap();
+        let r1 = session.render();
         r1.result.unwrap();
         assert!(r1.watch.contains(content.join("style.scss")));
 
         session.inject_panic = true;
-        let r2 = session.rebuild();
+        let r2 = session.render();
         let err = r2.result.err().expect("expected the injected panic");
         assert!(matches!(err.kind, RenderErrorKind::Panic), "{err}");
         for p in ["main.typ", "_lib.typ", "style.scss"] {
@@ -558,10 +565,10 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(10));
         write(dir.path(), "content/_lib.typ", "#let x = [v2]");
-        let r3 = session.rebuild();
+        let r3 = session.render();
         let out = r3.result.unwrap();
         let html = &out.get("index.html").and_then(|o| match o {
-            twyla_render::render::Output::Doc(d) => Some(d.html.clone()),
+            crate::render::Output::Doc(d) => Some(d.html.clone()),
             _ => None,
         });
         assert!(html.as_deref().unwrap_or("").contains("v2"), "{html:?}");
@@ -758,9 +765,9 @@ mod tests {
                 write_bytes(dir.path(), rel, contents);
             }
             let offending = ctx.root.join(case.offending);
-            let mut session = DevSession::new(&ctx).unwrap();
+            let mut session = RenderSession::new(&ctx).unwrap();
 
-            let r1 = session.rebuild();
+            let r1 = session.render();
             assert!(r1.result.is_err(), "{}: expected a build error", case.name);
             assert!(r1.watch.failed, "{}", case.name);
             let stamp = r1.watch.paths.get(&offending).unwrap_or_else(|| {
@@ -780,7 +787,7 @@ mod tests {
             // A second failing rebuild re-reports the cached failure without
             // rebuilding, and still watches the path.
             let builds = session.resolver.stats.builds;
-            let r2 = session.rebuild();
+            let r2 = session.render();
             assert!(r2.result.is_err(), "{}", case.name);
             assert!(r2.watch.contains(&offending), "{}", case.name);
             assert_eq!(
@@ -800,7 +807,7 @@ mod tests {
                 case.name
             );
             // ...and the rebuild it triggers succeeds.
-            let r3 = session.rebuild();
+            let r3 = session.render();
             if let Err(err) = &r3.result {
                 panic!("{}: still failing after the fix:\n{err}", case.name);
             }
@@ -830,13 +837,13 @@ mod tests {
             age(&ctx.content_dir().join(f));
         }
         settle_ctime();
-        let mut session = DevSession::new(&ctx).unwrap();
-        let out1 = session.rebuild().result.unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
+        let out1 = session.render().result.unwrap();
         let cold = session.resolver.stats;
         assert_eq!(cold.builds, 3);
 
         write(dir.path(), "content/other.typ", "other v2");
-        session.rebuild().result.unwrap();
+        session.render().result.unwrap();
         assert_eq!(
             session.resolver.stats, cold,
             "warm rebuild touched asset sources"
@@ -846,7 +853,7 @@ mod tests {
         let photo = ctx.content_dir().join("photo.png");
         set_mtime(&photo, SystemTime::now() - Duration::from_secs(1800));
         settle_ctime();
-        let out2 = session.rebuild().result.unwrap();
+        let out2 = session.render().result.unwrap();
         let stats = session.resolver.stats;
         assert_eq!(stats.builds, cold.builds, "touch rebuilt the image");
         assert_eq!(stats.content_reads, cold.content_reads + 1);
@@ -862,7 +869,7 @@ mod tests {
         assert_eq!(images(&out1), images(&out2));
 
         // Restamped: the next rebuild doesn't re-hash it again.
-        session.rebuild().result.unwrap();
+        session.render().result.unwrap();
         assert_eq!(session.resolver.stats, stats);
     }
 
@@ -880,8 +887,8 @@ mod tests {
             ("content/main.scss", ".a { color: red; }"),
         ]);
         let scss = ctx.content_dir().join("main.scss");
-        let mut session = DevSession::new(&ctx).unwrap();
-        let r1 = session.rebuild();
+        let mut session = RenderSession::new(&ctx).unwrap();
+        let r1 = session.render();
         let html = |out: &Outputs| out.docs().next().unwrap().html.clone();
         assert!(html(&r1.result.unwrap()).contains("red"));
         let Some(Stamp::File { mtime, .. }) = r1.watch.paths.get(&scss).cloned() else {
@@ -894,7 +901,7 @@ mod tests {
             !r1.watch.paths[&scss].matches_now(&scss),
             "stamp missed the rewrite"
         );
-        let r2 = session.rebuild();
+        let r2 = session.render();
         assert!(html(&r2.result.unwrap()).contains("tan"));
     }
 
@@ -914,12 +921,12 @@ mod tests {
         ));
         let mut resolver = Resolver::new(&ctx);
         for round in 0..2 {
-            let warned = twyla_render::compile::compile_bundle(
+            let warned = crate::compile::compile_bundle(
                 &ctx,
                 &world,
                 &[main],
                 &mut resolver,
-                &twyla_render::progress::hidden(),
+                &crate::progress::hidden(),
             );
             assert!(warned.output.is_ok(), "round {round}");
             assert!(
@@ -947,13 +954,13 @@ mod tests {
         let packages = tempfile::tempdir().unwrap();
         ctx.package_dir = Some(packages.path().to_path_buf());
         let pkg = packages.path().join("local/greet/0.1.0");
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
 
-        let r1 = session.rebuild();
+        let r1 = session.render();
         assert!(r1.result.is_err(), "expected a missing-package error");
         assert_eq!(r1.watch.paths.get(&pkg), Some(&Stamp::Missing));
         assert_eq!(
-            session.rebuild().watch.paths.get(&pkg),
+            session.render().watch.paths.get(&pkg),
             Some(&Stamp::Missing)
         );
         assert_eq!(session.resolver.stats.builds, 1);
@@ -964,7 +971,7 @@ mod tests {
             "[package]\nname = \"greet\"\nversion = \"0.1.0\"\nentrypoint = \"lib.typ\"\n",
         );
         write(&pkg, "lib.typ", "#let hi = [hello]");
-        let r2 = session.rebuild();
+        let r2 = session.render();
         if let Err(err) = &r2.result {
             panic!("still failing after installing the package:\n{err}");
         }
@@ -974,7 +981,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(10));
         write(&pkg, "lib.typ", "#let hi = [hello again]");
         let builds = session.resolver.stats.builds;
-        assert!(session.rebuild().result.is_ok());
+        assert!(session.render().result.is_ok());
         assert_eq!(session.resolver.stats.builds, builds + 1);
     }
 
@@ -1001,12 +1008,12 @@ mod tests {
         ]);
         let world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
-        let warned = twyla_render::compile::compile_bundle(
+        let warned = crate::compile::compile_bundle(
             &ctx,
             &world,
             &[page_id("content/main.typ")],
             &mut resolver,
-            &twyla_render::progress::hidden(),
+            &crate::progress::hidden(),
         );
         assert!(warned.output.is_err());
         assert!(
@@ -1032,12 +1039,12 @@ mod tests {
         let mut world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
         let error_line = |world: &RenderWorld, resolver: &mut Resolver| {
-            let warned = twyla_render::compile::compile_bundle(
+            let warned = crate::compile::compile_bundle(
                 &ctx,
                 world,
                 &[main],
                 resolver,
-                &twyla_render::progress::hidden(),
+                &crate::progress::hidden(),
             );
             let errors = warned.output.err().expect("expected an output error");
             let error = errors
@@ -1080,12 +1087,12 @@ mod tests {
         let world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
         for round in 0..2 {
-            let warned = twyla_render::compile::compile_bundle(
+            let warned = crate::compile::compile_bundle(
                 &ctx,
                 &world,
                 &[page_id("content/main.typ")],
                 &mut resolver,
-                &twyla_render::progress::hidden(),
+                &crate::progress::hidden(),
             );
             assert!(warned.output.is_ok(), "round {round}");
             assert!(
@@ -1126,9 +1133,9 @@ mod tests {
             ("content/main.scss", "@use \"partial\";\n.a { color: red; }"),
             ("content/_partial.scss", ".b { color: blue; }"),
         ]);
-        let mut session = DevSession::new(&ctx).unwrap();
+        let mut session = RenderSession::new(&ctx).unwrap();
         session.resolver.inject_build_panic = true;
-        let r1 = session.rebuild();
+        let r1 = session.render();
         assert!(matches!(
             r1.result.err().unwrap().kind,
             RenderErrorKind::Panic
@@ -1140,6 +1147,6 @@ mod tests {
                 r1.watch
             );
         }
-        assert!(session.rebuild().result.is_ok());
+        assert!(session.render().result.is_ok());
     }
 }

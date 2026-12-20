@@ -8,14 +8,14 @@
 //! Architecture
 //! ------------
 //!
-//! - A single persistent [`DevSession`] (the typst world + comemo cache and
+//! - A single persistent [`RenderSession`] (the typst world + comemo cache and
 //!   the asset/document resolver) is created on the main thread for the
 //!   warm-up compile, then moved into the watcher thread — the only place
 //!   that compiles. Request handlers never compile.
 //! - The most recent compile result lives in `Arc<Mutex<LastOutput>>`.
 //!   Request handlers lock it briefly to clone the matching doc's HTML.
 //! - The watcher thread loops: [`Watcher::update`] with the last [`WatchSet`]
-//!   → [`Watcher::wait`] for changed paths → [`DevSession::rebuild`] (reset
+//!   → [`Watcher::wait`] for changed paths → [`RenderSession::render`] (reset
 //!   FileStore, age comemo, scan `content/` + `static/` once, compile, collect
 //!   the next watch set) → publish → notify browsers. Mirrors typst's own
 //!   `typst watch` loop; see [`twyla_watch`] for how the watcher closes the
@@ -58,7 +58,7 @@ use twyla_render::progress;
 use twyla_render::render::{Emit, Output, Outputs, RenderError};
 use twyla_watch::Watcher;
 
-use crate::session::{DevSession, Rebuild};
+use twyla_render::session::{Rebuild, RenderSession};
 
 /// All of serve's own logging goes to stderr; color follows that stream's tty.
 const OUT: Stream = Stream::Stderr;
@@ -171,9 +171,9 @@ pub fn run(serve: Serve) -> io::Result<()> {
     // on this thread while the watcher thread compiles, so everything this
     // thread logs goes through `term.suspend` to stay off the progress line.
     let term = progress::stderr();
-    let mut session = match DevSession::new(&serve.ctx) {
+    let mut session = match RenderSession::new(&serve.ctx) {
         Ok(mut s) => {
-            s.world.progress = term.clone();
+            s.set_progress(term.clone());
             s
         }
         Err(e) => {
@@ -196,7 +196,7 @@ pub fn run(serve: Serve) -> io::Result<()> {
     let Rebuild {
         result: initial,
         watch,
-    } = session.rebuild();
+    } = session.render();
     print_banner(local, &serve.ctx.root, &initial, warm_start.elapsed());
     session.age_caches();
 
@@ -259,7 +259,7 @@ pub fn run(serve: Serve) -> io::Result<()> {
 }
 
 /// Background recompile loop: `watcher.update(watch)` → `wait()` →
-/// [`DevSession::rebuild`] → publish → notify browsers → repeat. All the
+/// [`RenderSession::render`] → publish → notify browsers → repeat. All the
 /// compile logic, and the choice of what to watch, lives in the session
 /// (shared with tests); this loop only adds the file watcher, logging, and
 /// publishing.
@@ -269,12 +269,12 @@ pub fn run(serve: Serve) -> io::Result<()> {
 /// from `rebuild` as an ordinary error. Silently losing hot reload is worse
 /// than a noisy log.
 fn run_watcher(
-    mut session: DevSession,
+    mut session: RenderSession,
     mut watch: WatchSet,
     last_output: Arc<LastOutput>,
     broadcaster: Arc<Broadcaster>,
 ) {
-    let static_dir = session.world.ctx.static_dir();
+    let static_dir = session.context().static_dir();
     let mut watcher: Option<Watcher> = None;
     let mut backoff = WATCHER_BACKOFF_MIN;
     // Set whenever the watcher was down: changes made meanwhile produced no
@@ -334,7 +334,7 @@ fn run_watcher(
         // result published decides below whether this was an in-place edit.
         let before = Published::of(&last_output.lock().unwrap());
         let start = Instant::now();
-        let rebuild = session.rebuild_after(&changed);
+        let rebuild = session.render_after(&changed);
         let elapsed = start.elapsed();
         match &rebuild.result {
             Ok(site) => eprintln!(
@@ -975,7 +975,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::session::DevSession;
+    use twyla_render::session::RenderSession;
 
     /// A connected socket pair; the first is the server side.
     fn socket_pair() -> (TcpStream, TcpStream) {
@@ -1289,11 +1289,11 @@ mod tests {
             let css = root.join("static/site.css");
             std::fs::write(&css, "body { color: red }").unwrap();
             let ctx = TwylaContext::new(root, None).unwrap();
-            let mut session = DevSession::new(&ctx).unwrap();
-            let before = Published::of(&session.rebuild().result);
+            let mut session = RenderSession::new(&ctx).unwrap();
+            let before = Published::of(&session.render().result);
 
             std::fs::write(&css, "body { color: blue }").unwrap();
-            let after = session.rebuild().result;
+            let after = session.render().result;
             let swaps = static_swaps(
                 &changed(std::slice::from_ref(&css)),
                 &ctx.static_dir(),

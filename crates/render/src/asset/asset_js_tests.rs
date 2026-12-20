@@ -1,16 +1,16 @@
 //! `asset.js` end to end: fixtures written by hand into a temp dir (no npm,
 //! no network — packages are fake `node_modules/<pkg>/package.json`s).
 
-use twyla_render::output::{OutputAsset, OutputCompanion};
+use crate::output::{OutputAsset, OutputCompanion};
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use twyla::project::TwylaContext;
-use twyla::render::{Output, Outputs, RenderWorld};
-use twyla::resolver::{Resolver, ResolverStats};
-use twyla::session::DevSession;
+use crate::render::{Output, Outputs, RenderWorld};
+use crate::resolver::{Resolver, ResolverStats};
+use crate::session::RenderSession;
+use twyla_core::project::TwylaContext;
 
 /// A project at `<tmp>/site` (so `<tmp>` is a writable "outside"), with
 /// `files` written relative to it (`../x` lands outside).
@@ -677,8 +677,8 @@ fn building_writes_nothing() {
 // -- deps -------------------------------------------------------------------
 
 /// Rebuild after `edit`, as `serve` does, and return the entry's code.
-fn rebuild_entry(session: &mut DevSession) -> Result<String, String> {
-    let outputs = session.rebuild().result.map_err(|e| e.to_string())?;
+fn rebuild_entry(session: &mut RenderSession) -> Result<String, String> {
+    let outputs = session.render().result.map_err(|e| e.to_string())?;
     Ok(entry(&outputs))
 }
 
@@ -701,7 +701,7 @@ fn editing_an_imported_module_revalidates() {
         ),
         ("dep.js", "export const v = 'VERSION_ONE';\n"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("VERSION_ONE"));
     edit(&ctx.root, "dep.js", "export const v = 'VERSION_TWO';\n");
     assert!(rebuild_entry(&mut session).unwrap().contains("VERSION_TWO"));
@@ -710,7 +710,7 @@ fn editing_an_imported_module_revalidates() {
 #[test]
 fn editing_package_json_revalidates() {
     let (ctx, _dir) = package_fixture("browser");
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("IN_BROWSER"));
     edit(
         &ctx.root,
@@ -735,7 +735,7 @@ fn editing_tsconfig_revalidates() {
         ("one/v.ts", "export const v = 'FROM_ONE';\n"),
         ("two/v.ts", "export const v = 'FROM_TWO';\n"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("FROM_ONE"));
     edit(
         &ctx.root,
@@ -760,7 +760,7 @@ fn failed_builds_keep_their_deps() {
         ),
         ("dep.js", "export const v = ;\n"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).is_err());
     // Nothing changed: the cached failure is replayed, not rebuilt.
     assert!(rebuild_entry(&mut session).is_err());
@@ -931,7 +931,7 @@ fn retargeting_a_symlink_revalidates() {
     ]);
     let link = ctx.root.join("helper.js");
     std::os::unix::fs::symlink(ctx.root.join("a.js"), &link).unwrap();
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("FROM_A"));
     std::thread::sleep(Duration::from_millis(10));
     std::fs::remove_file(&link).unwrap();
@@ -958,7 +958,7 @@ fn fixing_an_escaping_symlink_revalidates() {
     ]);
     let link = ctx.root.join("helper.js");
     std::os::unix::fs::symlink(dir.path().join("outside.js"), &link).unwrap();
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).is_err());
     std::thread::sleep(Duration::from_millis(10));
     std::fs::remove_file(&link).unwrap();
@@ -1141,9 +1141,9 @@ fn serve_rebuilds_a_group_only_when_it_changes() {
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
             .unwrap();
     }
-    std::thread::sleep(twyla::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
-    let mut session = DevSession::new(&ctx).unwrap();
-    let rebuild = |session: &mut DevSession| session.rebuild().result.unwrap();
+    std::thread::sleep(twyla_core::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
+    let mut session = RenderSession::new(&ctx).unwrap();
+    let rebuild = |session: &mut RenderSession| session.render().result.unwrap();
     let cold = |ctx: &TwylaContext| tree(&compile(ctx).unwrap());
     rebuild(&mut session);
     assert_eq!(session.resolver.stats.rolldown_builds, 1);
@@ -1232,8 +1232,8 @@ fn groups_follow_options() {
 fn a_failed_group_blames_every_member() {
     let (ctx, _dir) = group_project(&a_page(), &b_page());
     write(&ctx.root, "shared.js", "export const shared = ;\n");
-    let mut session = DevSession::new(&ctx).unwrap();
-    let Err(err) = session.rebuild().result else {
+    let mut session = RenderSession::new(&ctx).unwrap();
+    let Err(err) = session.render().result else {
         panic!("expected the group to fail");
     };
     let err = err.to_string();
@@ -1241,11 +1241,11 @@ fn a_failed_group_blames_every_member() {
     assert_eq!(err.matches("asset.js:").count(), 2, "{err}");
     // Cached: replayed, not rebuilt.
     let builds = session.resolver.stats.rolldown_builds;
-    assert!(session.rebuild().result.is_err());
+    assert!(session.render().result.is_err());
     assert_eq!(session.resolver.stats.rolldown_builds, builds);
 
     edit(&ctx.root, "shared.js", SHARED_JS);
-    let outputs = session.rebuild().result.unwrap();
+    let outputs = session.render().result.unwrap();
     assert_eq!(keys(&outputs).len(), 3, "{:?}", keys(&outputs));
 }
 
@@ -1464,13 +1464,13 @@ fn failed_compiles_dont_grow_the_group_cache() {
         ("shared.js", SHARED_JS),
         ("s.scss", "a { color: red; }"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
-    assert!(session.rebuild().result.is_ok());
+    let mut session = RenderSession::new(&ctx).unwrap();
+    assert!(session.render().result.is_ok());
     assert_eq!(session.resolver.js_group_count(), 1);
     edit(&ctx.root, "s.scss", "a { color: ");
     for n in 1..6 {
         edit(&ctx.root, "content/main.typ", &page(n));
-        assert!(session.rebuild().result.is_err());
+        assert!(session.render().result.is_err());
         assert_eq!(
             session.resolver.js_group_count(),
             2,
@@ -1478,7 +1478,7 @@ fn failed_compiles_dont_grow_the_group_cache() {
         );
     }
     edit(&ctx.root, "s.scss", "a { color: red; }");
-    assert!(session.rebuild().result.is_ok());
+    assert!(session.render().result.is_ok());
     assert_eq!(session.resolver.js_group_count(), 1);
 }
 
@@ -1790,7 +1790,7 @@ fn editing_a_queried_file_revalidates() {
             ("icon.svg", b"<svg/>"),
         ],
     );
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("NOTE_ONE"));
     for (file, contents) in [
         ("note.txt", "NOTE_TWO"),
@@ -1798,7 +1798,7 @@ fn editing_a_queried_file_revalidates() {
         ("icon.svg", "<svg><g/></svg>"),
     ] {
         edit(&ctx.root, file, contents);
-        let warm = tree(&session.rebuild().result.unwrap());
+        let warm = tree(&session.render().result.unwrap());
         assert_eq!(warm, tree(&compile(&ctx).unwrap()), "after editing {file}");
     }
 }
@@ -1844,8 +1844,8 @@ fn queries_write_nothing() {
 
 /// A serve rebuild, which must equal a cold build of the project as it is
 /// now (both by output tree).
-fn assert_warm_is_cold(session: &mut DevSession, ctx: &TwylaContext, what: &str) {
-    let warm = session.rebuild().result.map(|o| tree(&o));
+fn assert_warm_is_cold(session: &mut RenderSession, ctx: &TwylaContext, what: &str) {
+    let warm = session.render().result.map(|o| tree(&o));
     let cold = compile(ctx).map(|o| tree(&o));
     match (warm, cold) {
         (Ok(warm), Ok(cold)) => assert_eq!(warm, cold, "{what}: {:?}", names(&warm)),
@@ -1896,8 +1896,8 @@ fn query_resolution_stays_in_the_sandbox() {
 #[test]
 fn creating_a_missing_queried_file_is_noticed() {
     let (ctx, _dir) = query_project("import t from './note.txt?raw';\nconsole.log(t);\n", &[]);
-    let mut session = DevSession::new(&ctx).unwrap();
-    assert!(session.rebuild().result.is_err());
+    let mut session = RenderSession::new(&ctx).unwrap();
+    assert!(session.render().result.is_err());
     edit(&ctx.root, "note.txt", "NOW_HERE");
     assert_warm_is_cold(&mut session, &ctx, "after creating note.txt");
 }
@@ -1932,8 +1932,8 @@ fn url_through_a_symlink() {
     assert!(pngs[0].starts_with("assets/logo-"), "{pngs:?}");
     assert!(entry(&outputs).contains(&format!("/{}", pngs[0])));
 
-    let mut session = DevSession::new(&ctx).unwrap();
-    session.rebuild().result.unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
+    session.render().result.unwrap();
     std::thread::sleep(Duration::from_millis(10));
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(ctx.root.join("two.png"), &link).unwrap();
@@ -1953,7 +1953,7 @@ fn package_exports_changes_reach_queried_imports() {
             ("node_modules/pkg/two.txt", b"DATA_TWO"),
         ],
     );
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("DATA_ONE"));
     edit(
         &ctx.root,
@@ -1982,7 +1982,7 @@ fn tsconfig_paths_apply_to_queried_imports() {
         ("one/note.txt", "FROM_ONE"),
         ("two/note.txt", "FROM_TWO"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("FROM_ONE"));
     edit(
         &ctx.root,
@@ -2155,7 +2155,7 @@ fn root_absolute_imports_warm_equals_cold() {
         ("lib/util.js", "export const util = 'UTIL_ONE';\n"),
         ("note.txt", "NOTE_ONE"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     assert!(rebuild_entry(&mut session).unwrap().contains("UTIL_ONE"));
     edit(
         &ctx.root,
@@ -2451,7 +2451,7 @@ fn workers_warm_equals_cold() {
         "import W from './w.ts?worker';\nnew W();\nnew Worker(new URL('./w.ts', import.meta.url), { type: 'module' });\n",
         "asset.js(\"/main.js\", minify: false)",
     );
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     rebuild_entry(&mut session).unwrap();
     edit(
         &ctx.root,
@@ -2699,7 +2699,7 @@ fn several_workers_warm_equals_cold() {
         ("wa.ts", "console.log('WA');\n"),
         ("wb.ts", "console.log('WB');\n"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     rebuild_entry(&mut session).unwrap();
     edit(&ctx.root, "wb.ts", "console.log('WB2');\n");
     assert_warm_is_cold(&mut session, &ctx, "after editing wb.ts");

@@ -36,7 +36,6 @@ use typst_kit::timer::Timer;
 
 use crate::project::TwylaContext;
 use crate::render::{Output, Outputs, RenderError, RenderWorld};
-use crate::resolver::Resolver;
 
 pub struct Build {
     pub ctx: TwylaContext,
@@ -65,14 +64,12 @@ impl std::error::Error for BuildError {}
 pub fn run(build: Build) -> Result<BuildSummary, BuildError> {
     let mut world = RenderWorld::new(&build.ctx).map_err(BuildError::Render)?;
     if build.progress {
-        world.progress = crate::progress::stderr();
+        world.set_progress(crate::progress::stderr());
     }
     let mut timer = Timer::new_or_placeholder(std::env::var_os("TWYLA_TIMING").map(PathBuf::from));
     let outputs = timer
         .record(&mut world, |world| {
-            let outputs = world
-                .compile_bundle(&mut Resolver::new(&build.ctx))
-                .map_err(BuildError::Render)?;
+            let outputs = world.render().map_err(BuildError::Render)?;
             let _scope = typst_timing::TimingScope::new("emit to disk");
             outputs
                 .emit_to_fs(&build.output_dir)

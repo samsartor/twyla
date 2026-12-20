@@ -1,5 +1,5 @@
 //! Session-driven watcher integration tests moved out of `twyla-watch` because
-//! they exercise `DevSession` and `TwylaContext` together with `Watcher`.
+//! they exercise `RenderSession` and `TwylaContext` together with `Watcher`.
 
 use std::fs;
 use std::io;
@@ -12,7 +12,7 @@ use notify::{Event, EventKind};
 
 use twyla::ledger::FINE_RACY_WINDOW;
 use twyla::project::TwylaContext;
-use twyla::session::DevSession;
+use twyla::session::RenderSession;
 use twyla::watch::{Backend, Watcher};
 use twyla_core::fs::{ChangedPaths, Stamp};
 
@@ -61,7 +61,7 @@ fn set_mtime(path: &Path, mtime: SystemTime) {
 }
 
 /// A temp-dir site for session-driven watcher tests.
-fn session_site(files: &[(&str, &str)]) -> (PathBuf, tempfile::TempDir, DevSession) {
+fn session_site(files: &[(&str, &str)]) -> (PathBuf, tempfile::TempDir, RenderSession) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     fs::create_dir(root.join("content")).unwrap();
@@ -69,15 +69,15 @@ fn session_site(files: &[(&str, &str)]) -> (PathBuf, tempfile::TempDir, DevSessi
         fs::write(root.join(rel), contents).unwrap();
     }
     let ctx = TwylaContext::new(&root, None).unwrap();
-    let session = DevSession::new(&ctx).unwrap();
+    let session = RenderSession::new(&ctx).unwrap();
     (root, dir, session)
 }
 
 /// Drive `rounds` rebuilds through `w` and assert the loop is idle: no
 /// `update` re-check queues a rebuild and no poll sees a change.
-fn assert_idle(session: &mut DevSession, w: &mut Watcher<Fake>, rounds: usize) {
+fn assert_idle(session: &mut RenderSession, w: &mut Watcher<Fake>, rounds: usize) {
     for round in 0..rounds {
-        let r = session.rebuild();
+        let r = session.render();
         w.update(&r.watch).unwrap();
         assert!(
             w.pending().is_empty(),
@@ -107,10 +107,10 @@ fn failed_rebuild_with_deleted_retained_import_goes_idle() {
     fs::write(&main, "#import \"_lib.typ\": x\n#x").unwrap();
     fs::write(&lib, "#let x = [lib]").unwrap();
     let ctx = TwylaContext::new(&root, None).unwrap();
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
     let (mut w, tx) = fake();
 
-    let r1 = session.rebuild();
+    let r1 = session.render();
     assert!(r1.result.is_ok());
     assert!(matches!(r1.watch.paths.get(&lib), Some(Stamp::File { .. })));
     w.update(&r1.watch).unwrap();
@@ -131,7 +131,7 @@ fn failed_rebuild_with_deleted_retained_import_goes_idle() {
 
     // Two failed rounds: neither may leave anything to rebuild for.
     for _ in 0..2 {
-        let r = session.rebuild();
+        let r = session.render();
         assert!(r.result.is_err());
         assert_eq!(r.watch.paths.get(&lib), Some(&Stamp::Missing));
         w.update(&r.watch).unwrap();
@@ -182,7 +182,7 @@ fn future_mtime_dependency_goes_idle() {
 
     let mut extra = 0;
     for round in 0..3 {
-        let r = session.rebuild();
+        let r = session.render();
         assert!(r.result.is_ok(), "round {round}");
         w.update(&r.watch).unwrap();
         let polled = w.poll_once();
@@ -196,11 +196,12 @@ fn future_mtime_dependency_goes_idle() {
         }
     }
     assert!(extra <= 1, "{extra} extra rebuilds: not idle");
-    assert_eq!(session.resolver.stats.builds, 1, "asset rebuilt");
+    assert_eq!(session.stats().builds, 1, "asset rebuilt");
     // Rev 2b: and it's not re-read either. Raciness keys off the ctime, so a
     // future mtime doesn't put the stylesheet up for a re-hash every compile.
     assert_eq!(
-        session.resolver.stats.content_reads, 1,
+        session.stats().content_reads,
+        1,
         "future-mtime dependency re-read on unchanged rebuilds"
     );
 }
@@ -220,14 +221,14 @@ fn asset_file_on_a_directory_fails_once_then_idles() {
     let (mut w, _tx) = fake_with(Fake {
         refuse: vec![data.clone()],
     });
-    let r = session.rebuild();
+    let r = session.render();
     assert!(r.result.is_err());
     w.update(&r.watch).unwrap();
     assert!(w.is_polled(&data));
     let _ = w.take_pending();
 
     assert_idle(&mut session, &mut w, 3);
-    assert_eq!(session.resolver.stats.builds, 1, "failed asset rebuilt");
+    assert_eq!(session.stats().builds, 1, "failed asset rebuilt");
 }
 
 /// Rev 2b finding 2: grass probes `_partial.scss` and then reads it. After a
@@ -248,7 +249,7 @@ fn touched_sass_partial_does_not_loop() {
     let (mut w, _tx) = fake_with(Fake {
         refuse: vec![partial.clone(), root.join("content/main.scss")],
     });
-    let r = session.rebuild();
+    let r = session.render();
     assert!(r.result.is_ok());
     assert!(
         matches!(r.watch.paths.get(&partial), Some(Stamp::File { .. })),
@@ -268,10 +269,7 @@ fn touched_sass_partial_does_not_loop() {
     );
 
     assert_idle(&mut session, &mut w, 3);
-    assert_eq!(
-        session.resolver.stats.builds, 1,
-        "touch rebuilt the stylesheet"
-    );
+    assert_eq!(session.stats().builds, 1, "touch rebuilt the stylesheet");
 }
 
 /// Rev 2b finding 3: a failure's baseline is the state *before* the failed
@@ -285,13 +283,13 @@ fn fix_between_failure_and_subscribe_is_reported() {
         "#context asset.file(\"data.txt\").url()",
     )]);
     let data = root.join("content/data.txt");
-    let r = session.rebuild();
+    let r = session.render();
     assert!(r.result.is_err());
     fs::write(&data, "data").unwrap();
     let (mut w, _tx) = fake();
     w.update(&r.watch).unwrap();
     assert!(w.pending().paths.contains(&data), "{:?}", w.pending());
-    assert!(session.rebuild().result.is_ok());
+    assert!(session.render().result.is_ok());
 
     #[cfg(unix)]
     {
@@ -300,7 +298,7 @@ fn fix_between_failure_and_subscribe_is_reported() {
         if fs::read(&data).is_ok() {
             return; // running as root: permissions aren't enforced
         }
-        let r = session.rebuild();
+        let r = session.render();
         assert!(r.result.is_err(), "expected a permission failure");
         fs::set_permissions(&data, fs::Permissions::from_mode(0o644)).unwrap();
         let (mut w, _tx) = fake();
@@ -310,7 +308,7 @@ fn fix_between_failure_and_subscribe_is_reported() {
             "chmod missed: {:?}",
             w.pending()
         );
-        assert!(session.rebuild().result.is_ok());
+        assert!(session.render().result.is_ok());
     }
 }
 
@@ -334,7 +332,7 @@ fn permission_restore_after_failed_build_rebuilds() {
         ("content/other.typ", "#import \"_lib.typ\": x\n#x"),
         ("content/_lib.typ", "#let x = [lib]"),
     ]);
-    let r1 = session.rebuild();
+    let r1 = session.render();
     assert!(r1.result.is_ok());
     let (mut w, _tx) = fake();
     w.update(&r1.watch).unwrap();
@@ -364,7 +362,7 @@ fn permission_restore_after_failed_build_rebuilds() {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         set_mtime(&path, SystemTime::now() - Duration::from_secs(60));
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        let r = session.rebuild();
+        let r = session.render();
         assert!(r.result.is_err(), "{broken}: expected a read failure");
         assert!(r.watch.failed);
         assert!(r.watch.contains(&path), "{broken} not watched");
@@ -376,7 +374,7 @@ fn permission_restore_after_failed_build_rebuilds() {
         w.handle_event(metadata(&path), &mut changed).unwrap();
         assert!(changed.paths.contains(&path), "{broken}: chmod ignored");
 
-        let r = session.rebuild();
+        let r = session.render();
         assert!(r.result.is_ok(), "{broken}: still failing after chmod");
         w.update(&r.watch).unwrap();
     }

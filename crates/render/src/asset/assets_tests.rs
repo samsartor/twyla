@@ -2,15 +2,15 @@
 // `Bytes` only *looks* interior-mutable to clippy (`Arc` refcount).
 #![allow(clippy::mutable_key_type)]
 
-use twyla_render::output::OutputAsset;
+use crate::output::OutputAsset;
 
 use std::time::Duration;
 
-use twyla::asset::ResolvedAsset;
-use twyla::project::TwylaContext;
-use twyla::render::{Output, RenderWorld};
-use twyla::resolver::Resolver;
-use twyla::session::DevSession;
+use crate::asset::ResolvedAsset;
+use crate::render::{Output, RenderWorld};
+use crate::resolver::Resolver;
+use crate::session::RenderSession;
+use twyla_core::project::TwylaContext;
 
 fn site(files: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
@@ -1054,16 +1054,16 @@ fn editing_source_revalidates_to_new_fingerprint() {
     ]);
     // One session (world + resolver) across both compiles — serve's
     // persistent-store path.
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
 
-    let outputs1 = session.rebuild().result.unwrap();
+    let outputs1 = session.render().result.unwrap();
     let url1 = outputs1.assets().next().unwrap().output_path.clone();
 
     // Edit the source (distinct mtime), then rebuild exactly as `serve` does.
     std::thread::sleep(Duration::from_millis(10));
     std::fs::write(dir.path().join("content/main.scss"), ".a { color: blue; }").unwrap();
 
-    let outputs2 = session.rebuild().result.unwrap();
+    let outputs2 = session.render().result.unwrap();
     let html2 = outputs2.docs().next().unwrap().html.clone();
     let url2 = outputs2.assets().next().unwrap().output_path.clone();
 
@@ -1078,7 +1078,7 @@ fn editing_source_revalidates_to_new_fingerprint() {
 }
 
 /// The document half of the warm path: editing the source of an inline
-/// `#document(..)` and rebuilding the *same* [`DevSession`] (exactly as `serve`
+/// `#document(..)` and rebuilding the *same* [`RenderSession`] (exactly as `serve`
 /// does) re-discovers it with a *fresh body*. Documents
 /// are cleared and rediscovered each compile, so the stale v1 body neither
 /// lingers nor trips the duplicate-output conflict check against v2.
@@ -1089,9 +1089,9 @@ fn editing_source_revalidates_inline_document() {
         "before #document(output: \"child/index.html\")[v1-body] after",
     )]);
     // One session across both compiles — the persistent document-store path.
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
 
-    let outputs1 = session.rebuild().result.unwrap();
+    let outputs1 = session.render().result.unwrap();
     let child1 = outputs1
         .docs()
         .find(|d| d.output_path == "child/index.html")
@@ -1111,7 +1111,7 @@ fn editing_source_revalidates_inline_document() {
     )
     .unwrap();
 
-    let outputs2 = session.rebuild().result.unwrap();
+    let outputs2 = session.render().result.unwrap();
     let child2 = outputs2
         .docs()
         .find(|d| d.output_path == "child/index.html")
@@ -1294,10 +1294,10 @@ fn editing_typst_source_revalidates_to_new_fingerprint() {
         ),
         ("doc.typ", "= First Version"),
     ]);
-    let mut session = DevSession::new(&ctx).unwrap();
+    let mut session = RenderSession::new(&ctx).unwrap();
 
     let url1 = session
-        .rebuild()
+        .render()
         .result
         .unwrap()
         .assets()
@@ -1309,7 +1309,7 @@ fn editing_typst_source_revalidates_to_new_fingerprint() {
     std::thread::sleep(Duration::from_millis(10));
     std::fs::write(dir.path().join("doc.typ"), "= A Different Version").unwrap();
 
-    let outputs2 = session.rebuild().result.unwrap();
+    let outputs2 = session.render().result.unwrap();
     let url2 = outputs2.assets().next().unwrap().output_path.clone();
     let html2 = outputs2.docs().next().unwrap().html.clone();
 

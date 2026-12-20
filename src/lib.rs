@@ -22,12 +22,12 @@ pub use twyla_core::ledger;
 pub use twyla_core::{TwylaContext, project, slug};
 pub use twyla_html as html;
 pub use twyla_html::diff;
+pub use twyla_render::{RenderSession, session};
 pub use twyla_render::{
     asset, cache, compile, content, document, examples, lint, progress, redirect, reflect, render,
     resolver, rules,
 };
 pub use twyla_serve as serve;
-pub use twyla_serve::session;
 pub use twyla_watch as watch;
 
 #[cfg(test)]

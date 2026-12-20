@@ -24,3 +24,6 @@ pub mod resolver;
 pub mod rules;
 
 pub use output::{Output, OutputDoc, Outputs};
+
+pub mod session;
+pub use session::{Rebuild, RenderSession};

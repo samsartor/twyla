@@ -78,7 +78,7 @@ pub enum RenderErrorKind {
     Compile,
     /// The bundle didn't contain the expected HTML documents.
     Bundle,
-    /// The compile panicked. Caught by the dev server's `DevSession` so a twyla
+    /// The compile panicked. Caught by the dev server's `RenderSession` so a twyla
     /// bug shows up in the browser instead of killing hot reload.
     Panic,
 }
@@ -106,7 +106,7 @@ impl std::error::Error for RenderError {}
 /// the comemo cache survives between requests.
 pub fn render_site(ctx: &TwylaContext) -> Result<Outputs, RenderError> {
     let world = RenderWorld::new(ctx)?;
-    world.compile_bundle(&mut Resolver::new(ctx))
+    world.render()
 }
 
 /// A render failure with no source span (setup/layout/bundle problems). The
@@ -191,7 +191,7 @@ fn emit_warnings(world: &dyn DiagnosticWorld, warnings: &[SourceDiagnostic]) {
 ///
 /// Wraps a [`FileStore`] (which handles source/byte caching, dependency
 /// tracking via slot-access flags, and in-place stale-source reuse on
-/// reset). For `twyla serve`, one instance lives in a `DevSession` so the
+/// reset). For `twyla serve`, one instance lives in a `RenderSession` so the
 /// comemo cache survives between compiles. For one-shot
 /// CLI commands, we just build one, compile, drop.
 pub struct RenderWorld {
@@ -206,6 +206,16 @@ pub struct RenderWorld {
 }
 
 impl RenderWorld {
+    /// Render with a fresh asset resolver. Use [`crate::RenderSession`] for repeated builds.
+    pub fn render(&self) -> Result<Outputs, RenderError> {
+        self.compile_bundle(&mut Resolver::new(&self.ctx))
+    }
+
+    /// Select where compilation progress is displayed.
+    pub fn set_progress(&mut self, progress: MultiProgress) {
+        self.progress = progress;
+    }
+
     /// Set up a world from a [`TwylaContext`]. The context's `root` is
     /// the typst project root; the virtual main is initialized by
     /// scanning `<root>/content/` through the context.

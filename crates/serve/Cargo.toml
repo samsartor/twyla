@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-comemo.workspace = true
 indicatif.workspace = true
 owo-colors.workspace = true
 percent-encoding.workspace = true
@@ -14,7 +13,5 @@ twyla-watch.workspace = true
 
 [dev-dependencies]
 iddqd.workspace = true
-image.workspace = true
 tempfile.workspace = true
 twyla-render = { workspace = true, features = ["test-support"] }
-typst.workspace = true

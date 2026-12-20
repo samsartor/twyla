@@ -14,7 +14,7 @@
 //!   fresh copy. A mutation the watch set can't see must leave a cold build's
 //!   output unchanged.
 //! - **Incremental = cold** ([`incremental_matches_cold`]): drive one
-//!   persistent [`DevSession`] through a seeded pseudo-random edit sequence,
+//!   persistent [`RenderSession`] through a seeded pseudo-random edit sequence,
 //!   as serve would, and after every step compare its output with a fresh
 //!   cold build of the same tree — and with a *restarted* build, a fresh
 //!   session reusing the on-disk asset cache the persistent one left behind
@@ -28,7 +28,7 @@
 //! Outputs are compared as a [`Snapshot`]: every output path with a digest of
 //! what's written there, or the normalized error text of a failed build.
 //!
-//! What "cold" means here: a fresh [`DevSession`] — new world, `FileStore`
+//! What "cold" means here: a fresh [`RenderSession`] — new world, `FileStore`
 //! and resolver — in the same process, so it still shares comemo's global
 //! memo cache (and, in test builds, the font scan; see `render::load_fonts`).
 //! comemo validates every memo hit against the tracked world, so sharing it
@@ -52,7 +52,8 @@ use std::time::Instant;
 
 use crate::project::TwylaContext;
 use crate::render::{Emit, Output, Outputs, RenderError};
-use crate::session::{DevSession, Stamp, WatchSet};
+use crate::session::RenderSession;
+use twyla_core::fs::{Stamp, WatchSet};
 
 // ---------------------------------------------------------------------------
 // The fixture
@@ -495,8 +496,8 @@ fn cold(base: &Path) -> (Snapshot, WatchSet) {
     let cache = tempfile::tempdir().unwrap();
     let mut ctx = context(base);
     ctx.cache_dir = cache.path().to_path_buf();
-    let mut session = DevSession::new(&ctx).unwrap();
-    let rebuild = session.rebuild();
+    let mut session = RenderSession::new(&ctx).unwrap();
+    let rebuild = session.render();
     (snapshot(&rebuild.result, base), rebuild.watch)
 }
 
@@ -504,8 +505,8 @@ fn cold(base: &Path) -> (Snapshot, WatchSet) {
 /// cache: what restarting serve (or running `twyla build`) after the
 /// persistent session's builds sees.
 fn restarted(base: &Path) -> (Snapshot, WatchSet) {
-    let mut session = DevSession::new(&context(base)).unwrap();
-    let rebuild = session.rebuild();
+    let mut session = RenderSession::new(&context(base)).unwrap();
+    let rebuild = session.render();
     (snapshot(&rebuild.result, base), rebuild.watch)
 }
 
@@ -1140,11 +1141,11 @@ fn random_edit(
     })
 }
 
-/// A persistent [`DevSession`] driven the way serve drives it, with every
+/// A persistent [`RenderSession`] driven the way serve drives it, with every
 /// rebuild checked against a cold build of the same tree.
 struct Serve {
     base: PathBuf,
-    session: DevSession,
+    session: RenderSession,
     /// The last rebuild's output and watch set.
     output: Snapshot,
     watch: WatchSet,
@@ -1156,8 +1157,8 @@ struct Serve {
 
 impl Serve {
     fn new(base: &Path, evict: bool) -> Serve {
-        let mut session = DevSession::new(&context(base)).unwrap();
-        let first = session.rebuild();
+        let mut session = RenderSession::new(&context(base)).unwrap();
+        let first = session.render();
         Serve {
             base: base.to_path_buf(),
             output: snapshot(&first.result, base),
@@ -1183,7 +1184,7 @@ impl Serve {
                 describe_diff(&self.output, &cold_output)
             ));
         }
-        let rebuild = self.session.rebuild();
+        let rebuild = self.session.render();
         self.output = snapshot(&rebuild.result, &self.base);
         self.watch = rebuild.watch;
         if self.output != cold_output {
