@@ -14,7 +14,7 @@
 //!   fresh copy. A mutation the watch set can't see must leave a cold build's
 //!   output unchanged.
 //! - **Incremental = cold** ([`incremental_matches_cold`]): drive one
-//!   persistent [`DevSession`] through a seeded pseudo-random edit sequence,
+//!   persistent [`RenderSession`] through a seeded pseudo-random edit sequence,
 //!   as serve would, and after every step compare its output with a fresh
 //!   cold build of the same tree — and with a *restarted* build, a fresh
 //!   session reusing the on-disk asset cache the persistent one left behind
@@ -28,7 +28,7 @@
 //! Outputs are compared as a [`Snapshot`]: every output path with a digest of
 //! what's written there, or the normalized error text of a failed build.
 //!
-//! What "cold" means here: a fresh [`DevSession`] — new world, `FileStore`
+//! What "cold" means here: a fresh [`RenderSession`] — new world, `FileStore`
 //! and resolver — in the same process, so it still shares comemo's global
 //! memo cache (and, in test builds, the font scan; see `render::load_fonts`).
 //! comemo validates every memo hit against the tracked world, so sharing it
@@ -42,15 +42,19 @@
 //! Linux ≥ 6.13's multigrain timestamps give a write after a `stat` a fresh
 //! fine-grained ctime, so on such a system the stamp alone already differs.
 
+use twyla_render::output::{OutputAsset, OutputCompanion, OutputGenerated};
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::project::TwylaContext;
-use crate::render::{Emit, Output, Outputs, RenderError};
-use crate::session::{DevSession, Stamp, WatchSet};
+use crate::RenderSession;
+use crate::TwylaContext;
+use crate::render::{Output, Outputs, RenderError};
+use twyla_core::emit::Emit;
+use twyla_core::fs::{Stamp, WatchSet};
 
 // ---------------------------------------------------------------------------
 // The fixture
@@ -412,9 +416,9 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
             .map(|output| {
                 let digest = match output {
                     Output::Doc(doc) => format!("doc {}", doc.html),
-                    Output::Asset { asset, .. } => match &asset.built.emit {
+                    Output::Asset(OutputAsset { asset, .. }) => match &asset.built.emit {
                         Emit::Bytes(bytes) => {
-                            format!("bytes {}", hex::encode(crate::ledger::sha256(bytes)))
+                            format!("bytes {}", hex::encode(twyla_core::ledger::sha256(bytes)))
                         }
                         // Content-addressed: the digest is the object.
                         Emit::Object(_) => format!("bytes {}", hex::encode(asset.built.sha256)),
@@ -425,10 +429,15 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
                             format!("copy {} {}", rel(src), hex::encode(asset.built.sha256))
                         }
                     },
-                    Output::Companion { sha256, .. } => format!("bytes {}", hex::encode(sha256)),
-                    Output::Static(_, src) => format!("static {}", rel(src)),
-                    Output::Generated { bytes, .. } => {
-                        format!("generated {}", hex::encode(crate::ledger::sha256(bytes)))
+                    Output::Companion(OutputCompanion { sha256, .. }) => {
+                        format!("bytes {}", hex::encode(sha256))
+                    }
+                    Output::Static(file) => format!("static {}", rel(&file.path)),
+                    Output::Generated(OutputGenerated { bytes, .. }) => {
+                        format!(
+                            "generated {}",
+                            hex::encode(twyla_core::ledger::sha256(bytes))
+                        )
                     }
                 };
                 (output.key().to_string(), digest)
@@ -491,8 +500,8 @@ fn cold(base: &Path) -> (Snapshot, WatchSet) {
     let cache = tempfile::tempdir().unwrap();
     let mut ctx = context(base);
     ctx.cache_dir = cache.path().to_path_buf();
-    let mut session = DevSession::new(&ctx).unwrap();
-    let rebuild = session.rebuild();
+    let mut session = RenderSession::new(&ctx).unwrap();
+    let rebuild = session.render();
     (snapshot(&rebuild.result, base), rebuild.watch)
 }
 
@@ -500,8 +509,8 @@ fn cold(base: &Path) -> (Snapshot, WatchSet) {
 /// cache: what restarting serve (or running `twyla build`) after the
 /// persistent session's builds sees.
 fn restarted(base: &Path) -> (Snapshot, WatchSet) {
-    let mut session = DevSession::new(&context(base)).unwrap();
-    let rebuild = session.rebuild();
+    let mut session = RenderSession::new(&context(base)).unwrap();
+    let rebuild = session.render();
     (snapshot(&rebuild.result, base), rebuild.watch)
 }
 
@@ -513,10 +522,9 @@ fn stale_paths(watch: &WatchSet) -> Vec<PathBuf> {
         .iter()
         .filter(|(path, stamp)| {
             !stamp.matches_now(path)
-                || watch
-                    .racy
-                    .get(*path)
-                    .is_some_and(|hash| crate::ledger::observe_hash(path).1.ok() != Some(*hash))
+                || watch.racy.get(*path).is_some_and(|hash| {
+                    twyla_core::ledger::observe_hash(path).1.ok() != Some(*hash)
+                })
         })
         .map(|(path, _)| path.clone())
         .collect()
@@ -1136,11 +1144,11 @@ fn random_edit(
     })
 }
 
-/// A persistent [`DevSession`] driven the way serve drives it, with every
+/// A persistent [`RenderSession`] driven the way serve drives it, with every
 /// rebuild checked against a cold build of the same tree.
 struct Serve {
     base: PathBuf,
-    session: DevSession,
+    session: RenderSession,
     /// The last rebuild's output and watch set.
     output: Snapshot,
     watch: WatchSet,
@@ -1152,8 +1160,8 @@ struct Serve {
 
 impl Serve {
     fn new(base: &Path, evict: bool) -> Serve {
-        let mut session = DevSession::new(&context(base)).unwrap();
-        let first = session.rebuild();
+        let mut session = RenderSession::new(&context(base)).unwrap();
+        let first = session.render();
         Serve {
             base: base.to_path_buf(),
             output: snapshot(&first.result, base),
@@ -1179,7 +1187,7 @@ impl Serve {
                 describe_diff(&self.output, &cold_output)
             ));
         }
-        let rebuild = self.session.rebuild();
+        let rebuild = self.session.render();
         self.output = snapshot(&rebuild.result, &self.base);
         self.watch = rebuild.watch;
         if self.output != cold_output {
@@ -1406,7 +1414,7 @@ fn print_output_paths_for_parent() {
 /// The same site built by two processes gets the same output paths.
 ///
 /// Fails today: an inline `document(output: auto)` is named by
-/// [`ResolvedDocument::sha256_hex`](crate::document::ResolvedDocument::sha256_hex),
+/// [`ResolvedDocument::sha256_hex`](crate::render::ResolvedDocument::sha256_hex),
 /// which feeds the body `Content` through `std::hash::Hash`. typst's `Content`
 /// hash is only meant to be stable within one process: it hashes each
 /// element's vtable *address* (`Element` → `typst_utils::Static`, which

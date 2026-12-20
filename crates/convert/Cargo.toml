@@ -1,0 +1,21 @@
+[package]
+name = "twyla-convert"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+html5ever.workspace = true
+owo-colors.workspace = true
+pulldown-cmark.workspace = true
+pulldown-cmark-to-cmark.workspace = true
+serde_yaml.workspace = true
+toml.workspace = true
+twyla-core.workspace = true
+twyla-html.workspace = true
+twyla-render.workspace = true
+typst-html.workspace = true
+unscanny.workspace = true
+
+[dev-dependencies]
+iddqd.workspace = true
+tempfile.workspace = true

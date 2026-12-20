@@ -1,0 +1,17 @@
+[package]
+name = "twyla-serve"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+indicatif.workspace = true
+owo-colors.workspace = true
+percent-encoding.workspace = true
+twyla-core.workspace = true
+twyla-render.workspace = true
+twyla-watch.workspace = true
+
+[dev-dependencies]
+iddqd.workspace = true
+tempfile.workspace = true
+twyla-render = { workspace = true, features = ["test-support"] }

@@ -1,0 +1,22 @@
+[package]
+name = "twyla-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+comemo.workspace = true
+ecow.workspace = true
+hex.workspace = true
+serde.workspace = true
+sha2.workspace = true
+typst-kit = { workspace = true, features = ["system-packages", "system-downloader"] }
+typst-library.workspace = true
+typst-syntax.workspace = true
+typst-utils.workspace = true
+url.workspace = true
+
+[target.'cfg(target_env = "musl")'.dependencies]
+typst-kit = { workspace = true, features = ["vendor-openssl"] }
+
+[dev-dependencies]
+tempfile.workspace = true

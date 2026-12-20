@@ -5446,28 +5446,51 @@ dependencies = [
 name = "twyla"
 version = "0.1.0"
 dependencies = [
- "ansi-to-html",
+ "clap",
+ "comemo",
+ "hex",
+ "image",
+ "notify",
+ "tempfile",
+ "twyla-convert",
+ "twyla-core",
+ "twyla-html",
+ "twyla-render",
+ "twyla-serve",
+ "twyla-watch",
+ "typst",
+ "typst-kit",
+ "typst-timing",
+]
+
+[[package]]
+name = "twyla-asset-image"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "ecow",
+ "image",
+ "serde",
+ "tempfile",
+ "twyla-core",
+ "typst-kit",
+ "typst-layout",
+ "typst-library",
+ "typst-render",
+ "typst-syntax",
+ "webp",
+]
+
+[[package]]
+name = "twyla-asset-js"
+version = "0.1.0"
+dependencies = [
  "anyhow",
  "arcstr",
  "base64 0.22.1",
- "clap",
- "comemo",
  "ecow",
- "grass",
- "hex",
- "html5ever",
- "iddqd",
- "image",
- "indicatif",
- "markup5ever_rcdom",
- "notify",
- "owo-colors",
  "oxc",
  "oxc_resolver",
- "percent-encoding",
- "pulldown-cmark",
- "pulldown-cmark-to-cmark",
- "rayon",
  "rolldown",
  "rolldown_common",
  "rolldown_error",
@@ -5476,16 +5499,52 @@ dependencies = [
  "rolldown_resolver",
  "serde",
  "serde_json",
- "serde_yaml",
- "sha2",
- "slug",
- "svgm-core",
  "tempfile",
  "tokio",
- "toml 0.9.12+spec-1.1.0",
+ "twyla-core",
+ "typst-library",
+ "typst-syntax",
+]
+
+[[package]]
+name = "twyla-asset-sass"
+version = "0.1.0"
+dependencies = [
+ "ecow",
+ "grass",
+ "serde",
+ "tempfile",
+ "twyla-core",
+ "typst-library",
+ "typst-syntax",
+]
+
+[[package]]
+name = "twyla-asset-svg"
+version = "0.1.0"
+dependencies = [
+ "ecow",
+ "hex",
+ "serde",
+ "svgm-core",
+ "tempfile",
+ "twyla-core",
+ "typst-library",
+ "typst-syntax",
+]
+
+[[package]]
+name = "twyla-asset-typst"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "ecow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "twyla-asset-svg",
+ "twyla-core",
  "typst",
- "typst-bundle",
- "typst-eval",
  "typst-html",
  "typst-kit",
  "typst-layout",
@@ -5493,11 +5552,114 @@ dependencies = [
  "typst-pdf",
  "typst-render",
  "typst-svg",
+ "typst-syntax",
+ "typst-utils",
+]
+
+[[package]]
+name = "twyla-convert"
+version = "0.1.0"
+dependencies = [
+ "html5ever",
+ "iddqd",
+ "owo-colors",
+ "pulldown-cmark",
+ "pulldown-cmark-to-cmark",
+ "serde_yaml",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
+ "twyla-core",
+ "twyla-html",
+ "twyla-render",
+ "typst-html",
+ "unscanny",
+]
+
+[[package]]
+name = "twyla-core"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "ecow",
+ "hex",
+ "serde",
+ "sha2",
+ "tempfile",
+ "typst-kit",
+ "typst-library",
+ "typst-syntax",
+ "typst-utils",
+ "url",
+]
+
+[[package]]
+name = "twyla-html"
+version = "0.1.0"
+dependencies = [
+ "html5ever",
+ "markup5ever_rcdom",
+ "owo-colors",
+]
+
+[[package]]
+name = "twyla-render"
+version = "0.1.0"
+dependencies = [
+ "ansi-to-html",
+ "base64 0.22.1",
+ "comemo",
+ "ecow",
+ "hex",
+ "iddqd",
+ "image",
+ "indicatif",
+ "percent-encoding",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2",
+ "slug",
+ "tempfile",
+ "tokio",
+ "twyla-asset-image",
+ "twyla-asset-js",
+ "twyla-asset-sass",
+ "twyla-asset-svg",
+ "twyla-asset-typst",
+ "twyla-core",
+ "twyla-html",
+ "typst",
+ "typst-bundle",
+ "typst-eval",
+ "typst-html",
+ "typst-kit",
+ "typst-library",
  "typst-timing",
  "typst-utils",
- "unscanny",
  "url",
- "webp",
+]
+
+[[package]]
+name = "twyla-serve"
+version = "0.1.0"
+dependencies = [
+ "iddqd",
+ "indicatif",
+ "owo-colors",
+ "percent-encoding",
+ "tempfile",
+ "twyla-core",
+ "twyla-render",
+ "twyla-watch",
+]
+
+[[package]]
+name = "twyla-watch"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "tempfile",
+ "twyla-core",
 ]
 
 [[package]]
