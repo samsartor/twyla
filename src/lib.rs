@@ -23,7 +23,6 @@ pub mod convert;
 pub mod document;
 pub mod examples;
 pub mod import;
-pub mod ledger;
 pub mod lint;
 pub mod progress;
 pub mod project;
@@ -35,9 +34,9 @@ pub mod rules;
 pub mod serve;
 pub mod session;
 pub mod slug;
-pub mod watch;
 
 pub use twyla_html::{diff, html};
+pub use twyla_watch::{ledger, watch};
 
 #[cfg(test)]
 mod invariants;

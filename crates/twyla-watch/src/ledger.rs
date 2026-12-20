@@ -2,8 +2,8 @@
 //! it read it.
 //!
 //! Every asset build does its file I/O through a [`DepRecorder`], and the
-//! typst [`TwylaLoader`](crate::render::TwylaLoader) records each project-file
-//! load the same way. Each access becomes one [`Dep`]: the absolute path, what
+//! typst file loader records each project-file load the same way. Each access
+//! becomes one [`Dep`]: the absolute path, what
 //! kind of access it was, the [`Stamp`] observed *at access time*, and for a
 //! read the SHA-256 of the bytes actually consumed. Recording happens around
 //! the I/O whether or not it succeeds, so a build that fails (a sass syntax
@@ -58,7 +58,7 @@ pub enum DepKind {
 }
 
 /// One recorded access. See the module docs. Plain data, so the
-/// [on-disk cache](crate::cache) stores it as is.
+/// on-disk cache stores it as is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Dep {
     /// Absolute path, as accessed (not canonicalized: a symlink and its target

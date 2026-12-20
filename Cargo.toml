@@ -1,8 +1,6 @@
 [workspace]
 resolver = "3"
-members = [
-    "crates/twyla-html",
-]
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +8,7 @@ edition = "2024"
 
 [workspace.dependencies]
 twyla-html = { path = "crates/twyla-html" }
+twyla-watch = { path = "crates/twyla-watch" }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Typst 0.15.1 plus Twyla's custom introspection hooks, PDF loader export, and
@@ -138,6 +137,7 @@ edition.workspace = true
 
 [dependencies]
 twyla-html.workspace = true
+twyla-watch.workspace = true
 clap.workspace = true
 typst.workspace = true
 typst-bundle.workspace = true
@@ -157,7 +157,6 @@ sha2.workspace = true
 hex.workspace = true
 url.workspace = true
 percent-encoding.workspace = true
-notify.workspace = true
 html5ever.workspace = true
 pulldown-cmark.workspace = true
 toml.workspace = true
@@ -197,4 +196,5 @@ indicatif.workspace = true
 typst-kit = { workspace = true, features = ["vendor-openssl"] }
 
 [dev-dependencies]
+notify.workspace = true
 tempfile.workspace = true

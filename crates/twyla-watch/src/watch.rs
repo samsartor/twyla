@@ -658,10 +658,34 @@ impl<B: Backend> Watcher<B> {
 
     /// What [`wait`](Self::wait) would return right now from `update`'s
     /// re-check and one poll, ignoring backend events, without blocking.
-    /// For tests that drive a watcher whose backend refuses everything.
-    #[cfg(test)]
-    pub(crate) fn poll_now(&mut self) -> ChangedPaths {
+    /// Useful in tests driving a watcher whose backend refuses everything.
+    pub fn poll_now(&mut self) -> ChangedPaths {
         let mut changed = std::mem::take(&mut self.pending);
+        self.poll(&mut changed);
+        changed
+    }
+
+    /// Changes queued by `update`'s post-subscribe re-check and not yet
+    /// consumed by [`wait`](Self::wait) or [`take_pending`](Self::take_pending).
+    pub fn pending(&self) -> &ChangedPaths {
+        &self.pending
+    }
+
+    /// Take and clear the pending changes queued by `update`'s re-check.
+    pub fn take_pending(&mut self) -> ChangedPaths {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Whether `path` is currently polled rather than subscribed through the
+    /// notify backend.
+    pub fn is_polled(&self, path: &Path) -> bool {
+        self.polled.contains_key(path)
+    }
+
+    /// Run one poll pass over currently polled paths without draining
+    /// [`pending`](Self::pending) or blocking on the event channel.
+    pub fn poll_once(&mut self) -> ChangedPaths {
+        let mut changed = ChangedPaths::default();
         self.poll(&mut changed);
         changed
     }
@@ -689,7 +713,9 @@ impl<B: Backend> Watcher<B> {
         }
     }
 
-    fn handle_event(
+    /// Process a single raw backend event into `changed`, applying relevance
+    /// filtering and identity invalidation.
+    pub fn handle_event(
         &mut self,
         event: notify::Result<Event>,
         changed: &mut ChangedPaths,

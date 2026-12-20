@@ -5483,6 +5483,7 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "twyla-html",
+ "twyla-watch",
  "typst",
  "typst-bundle",
  "typst-eval",
@@ -5507,6 +5508,16 @@ dependencies = [
  "html5ever",
  "markup5ever_rcdom",
  "owo-colors",
+]
+
+[[package]]
+name = "twyla-watch"
+version = "0.1.0"
+dependencies = [
+ "notify",
+ "serde",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]
