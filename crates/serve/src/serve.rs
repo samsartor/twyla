@@ -39,6 +39,8 @@
 //! Fonts are enumerated once, when the session starts. Installing, removing,
 //! or editing a font needs a `twyla serve` restart.
 
+use twyla_render::output::{OutputAsset, OutputCompanion, OutputGenerated};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, Write};
@@ -419,7 +421,7 @@ impl Published {
                         .doc_html
                         .insert(doc.output_path.clone(), hasher.finish());
                 }
-                Output::Asset { .. } | Output::Companion { .. } | Output::Generated { .. } => {}
+                Output::Asset(_) | Output::Companion(_) | Output::Generated(_) => {}
             }
         }
         published
@@ -852,17 +854,19 @@ fn dispatch(state: &ServeState, path: &str) -> Response {
             }
             return Response::html(200, d.html.clone());
         }
-        Some(Output::Generated { path, bytes }) => {
+        Some(Output::Generated(OutputGenerated { path, bytes })) => {
             let content_type = match path.as_str() {
                 twyla_render::redirect::REDIRECTS_PATH => "text/plain; charset=utf-8",
                 _ => mime_for(Path::new(path)),
             };
             return Response::bytes(200, content_type, bytes.as_slice().to_vec());
         }
-        Some(Output::Asset { asset, .. }) => {
+        Some(Output::Asset(OutputAsset { asset, .. })) => {
             return serve_emit(Path::new(&asset.output_path), &asset.built.emit);
         }
-        Some(Output::Companion { path, emit, .. }) => return serve_emit(Path::new(path), emit),
+        Some(Output::Companion(OutputCompanion { path, emit, .. })) => {
+            return serve_emit(Path::new(path), emit);
+        }
         // `Output::Static` falls through to the live-disk read below, so a
         // freshly-added file (not yet in the recompiled map) still resolves.
         _ => {}
@@ -1081,7 +1085,7 @@ mod tests {
             }))
             .unwrap();
         }
-        Ok(Outputs { all })
+        Ok(Outputs::from(all))
     }
 
     /// A [`ServeState`] over the compiled `test_site_redirects/` fixture.
@@ -1190,12 +1194,10 @@ mod tests {
         assert_eq!(Published::of(&before), Published::of(&after));
         {
             let site = after.as_mut().unwrap();
-            let mut doc = site.all.get_mut("moved/index.html").unwrap();
-            let Output::Doc(doc) = &mut *doc else {
-                panic!("not a doc")
-            };
-            doc.meta.as_mut().unwrap().redirect_status =
-                twyla_render::redirect::RedirectStatus(302);
+            site.set_redirect_status(
+                "moved/index.html",
+                twyla_render::redirect::RedirectStatus(302),
+            );
         }
         assert_ne!(Published::of(&before), Published::of(&after));
     }

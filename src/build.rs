@@ -111,8 +111,8 @@ impl BuildSummary {
         for output in outputs.iter() {
             match output {
                 Output::Doc(_) => s.pages += 1,
-                Output::Asset { .. } | Output::Companion { .. } => s.assets += 1,
-                Output::Static(..) | Output::Generated { .. } => s.static_files += 1,
+                Output::Asset(_) | Output::Companion(_) => s.assets += 1,
+                Output::Static(..) | Output::Generated(_) => s.static_files += 1,
             }
         }
         s

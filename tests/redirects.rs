@@ -1,6 +1,8 @@
 //! Integration tests over `test_site_redirects/` — pages that set
 //! `document(redirect: ..)`.
 
+use twyla_render::output::OutputGenerated;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +32,7 @@ fn page<'a>(outputs: &'a Outputs, key: &str) -> &'a str {
 
 fn redirects(outputs: &Outputs) -> String {
     match outputs.get("_redirects") {
-        Some(Output::Generated { bytes, .. }) => {
+        Some(Output::Generated(OutputGenerated { bytes, .. })) => {
             String::from_utf8(bytes.as_slice().to_vec()).unwrap()
         }
         other => panic!("expected a generated _redirects, got {other:?}"),

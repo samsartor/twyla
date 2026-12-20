@@ -42,6 +42,8 @@
 //! Linux ≥ 6.13's multigrain timestamps give a write after a `stat` a fresh
 //! fine-grained ctime, so on such a system the stamp alone already differs.
 
+use twyla_render::output::{OutputAsset, OutputCompanion, OutputGenerated};
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
@@ -412,7 +414,7 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
             .map(|output| {
                 let digest = match output {
                     Output::Doc(doc) => format!("doc {}", doc.html),
-                    Output::Asset { asset, .. } => match &asset.built.emit {
+                    Output::Asset(OutputAsset { asset, .. }) => match &asset.built.emit {
                         Emit::Bytes(bytes) => {
                             format!("bytes {}", hex::encode(crate::ledger::sha256(bytes)))
                         }
@@ -425,9 +427,11 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
                             format!("copy {} {}", rel(src), hex::encode(asset.built.sha256))
                         }
                     },
-                    Output::Companion { sha256, .. } => format!("bytes {}", hex::encode(sha256)),
+                    Output::Companion(OutputCompanion { sha256, .. }) => {
+                        format!("bytes {}", hex::encode(sha256))
+                    }
                     Output::Static(file) => format!("static {}", rel(&file.path)),
-                    Output::Generated { bytes, .. } => {
+                    Output::Generated(OutputGenerated { bytes, .. }) => {
                         format!("generated {}", hex::encode(crate::ledger::sha256(bytes)))
                     }
                 };

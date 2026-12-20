@@ -22,3 +22,5 @@ pub mod reflect;
 pub mod render;
 pub mod resolver;
 pub mod rules;
+
+pub use output::{Output, OutputDoc, Outputs};

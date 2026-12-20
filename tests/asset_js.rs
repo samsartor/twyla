@@ -1,6 +1,8 @@
 //! `asset.js` end to end: fixtures written by hand into a temp dir (no npm,
 //! no network — packages are fake `node_modules/<pkg>/package.json`s).
 
+use twyla_render::output::{OutputAsset, OutputCompanion};
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -63,8 +65,8 @@ fn html(outputs: &Outputs) -> String {
 /// The emitted bytes at `key`, as text.
 fn text(outputs: &Outputs, key: &str) -> String {
     let bytes = match outputs.get(key) {
-        Some(Output::Asset { asset, .. }) => asset.built.emit.read().unwrap(),
-        Some(Output::Companion { emit, .. }) => emit.read().unwrap(),
+        Some(Output::Asset(OutputAsset { asset, .. })) => asset.built.emit.read().unwrap(),
+        Some(Output::Companion(OutputCompanion { emit, .. })) => emit.read().unwrap(),
         other => panic!("no asset output at {key}: {other:?}"),
     };
     String::from_utf8(bytes.to_vec()).unwrap()
@@ -74,7 +76,7 @@ fn text(outputs: &Outputs, key: &str) -> String {
 fn keys(outputs: &Outputs) -> Vec<String> {
     let mut keys: Vec<String> = outputs
         .iter()
-        .filter(|o| matches!(o, Output::Asset { .. } | Output::Companion { .. }))
+        .filter(|o| matches!(o, Output::Asset(_) | Output::Companion(_)))
         .map(|o| o.key().to_string())
         .collect();
     keys.sort();
@@ -1624,7 +1626,7 @@ fn url_files_are_emitted_with_their_entry() {
             .collect();
         assert_eq!(logos.len(), 1, "{page}: {:?}", keys(&outputs));
         let bytes = match outputs.get(&logos[0]) {
-            Some(Output::Companion { emit, .. }) => emit.read().unwrap(),
+            Some(Output::Companion(OutputCompanion { emit, .. })) => emit.read().unwrap(),
             other => panic!("{other:?}"),
         };
         assert_eq!(bytes.as_slice(), PNG);
@@ -2422,7 +2424,7 @@ fn worker_chunks_follow_the_entries_that_reach_them() {
     let companions_of = |prefix: &str| -> Vec<String> {
         let key = key(&outputs, prefix);
         match outputs.get(&key) {
-            Some(Output::Asset { asset, .. }) => asset
+            Some(Output::Asset(OutputAsset { asset, .. })) => asset
                 .built
                 .companions
                 .iter()
@@ -2436,7 +2438,7 @@ fn worker_chunks_follow_the_entries_that_reach_them() {
     assert!(!companions_of("assets/c-").contains(&worker));
     let preload = |prefix: &str| -> Vec<String> {
         match outputs.get(&key(&outputs, prefix)) {
-            Some(Output::Asset { asset, .. }) => asset.built.preload.clone(),
+            Some(Output::Asset(OutputAsset { asset, .. })) => asset.built.preload.clone(),
             other => panic!("{other:?}"),
         }
     };
@@ -2584,7 +2586,7 @@ fn an_entry_that_is_also_a_worker() {
         ]);
         let outputs = compile(&ctx).unwrap();
         let main = key(&outputs, "assets/main-");
-        let Some(Output::Asset { asset, .. }) = outputs.get(&main) else {
+        let Some(Output::Asset(OutputAsset { asset, .. })) = outputs.get(&main) else {
             panic!()
         };
         let code = text(&outputs, &main);

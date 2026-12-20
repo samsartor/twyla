@@ -80,7 +80,7 @@ mod tests {
         for out in ctx.static_outputs().unwrap() {
             all.insert_unique(Output::from(out)).unwrap();
         }
-        let m = twyla(&Outputs { all });
+        let m = twyla(&Outputs::from(all));
 
         for present in [
             "foo/index.html",  // compiled page

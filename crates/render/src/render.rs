@@ -7,9 +7,11 @@
 //! callers (`build`, `check`, `render`) just construct a fresh world,
 //! compile once, and drop it.
 
+use crate::output::{OutputAsset, OutputCompanion, OutputGenerated};
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::{fmt, fs, io};
 
 use iddqd::IdHashMap;
@@ -34,13 +36,12 @@ use typst_library::Feature;
 use twyla_core::fs::{ChangedPaths, Stamp};
 use twyla_core::ledger::{self, Dep};
 
-use crate::asset::ResolvedAsset;
 use crate::compile::CompiledBundle;
 use crate::progress;
 use crate::resolver::Resolver;
 use twyla_core::project::{ContentScan, TwylaContext};
 
-pub use crate::output::{Output, OutputDoc};
+pub use crate::output::{Output, OutputDoc, Outputs};
 pub use twyla_core::emit::Emit;
 pub(crate) use twyla_core::packages::locate_package;
 
@@ -96,62 +97,6 @@ impl fmt::Display for RenderError {
 }
 
 impl std::error::Error for RenderError {}
-
-/// Everything one compile produces, keyed by output path: compiled pages
-/// (with their harvested metadata), processed assets, and static files. The
-/// single object `build` writes, the manifest enumerates, and `serve` answers
-/// requests from — so they can't disagree about what the site contains.
-pub struct Outputs {
-    pub all: IdHashMap<Output>,
-}
-
-impl Outputs {
-    /// Look up an output by its root-relative key (e.g. `guis-1/index.html`).
-    pub fn get(&self, key: &str) -> Option<&Output> {
-        self.all.get(key)
-    }
-
-    /// Every output, in unspecified order.
-    pub fn iter(&self) -> impl Iterator<Item = &Output> {
-        self.all.iter()
-    }
-
-    /// Just the compiled pages (with their harvested metadata).
-    pub fn docs(&self) -> impl Iterator<Item = &OutputDoc> {
-        self.all.iter().filter_map(|o| match o {
-            Output::Doc(d) => Some(d),
-            _ => None,
-        })
-    }
-
-    /// Just the processed assets.
-    pub fn assets(&self) -> impl Iterator<Item = &ResolvedAsset> {
-        self.all.iter().filter_map(|o| match o {
-            Output::Asset { asset, .. } => Some(Arc::as_ref(asset)),
-            _ => None,
-        })
-    }
-
-    /// Write every output under `dir`, creating `dir` and each parent directory
-    /// as needed. IO errors are annotated with the offending path. This is the
-    /// whole of `twyla build`'s disk work.
-    pub fn emit_to_fs(&self, dir: &Path) -> io::Result<()> {
-        fs::create_dir_all(dir)
-            .map_err(|e| io::Error::new(e.kind(), format!("creating {}: {e}", dir.display())))?;
-        for output in self.iter() {
-            let dest = dir.join(output.key());
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    io::Error::new(e.kind(), format!("creating {}: {e}", parent.display()))
-                })?;
-            }
-            output.write_to(&dest).map_err(|e| {
-                io::Error::new(e.kind(), format!("writing {}: {e}", dest.display()))
-            })?;
-        }
-        Ok(())
-    }
-}
 
 /// Compile every page under `<root>/content/` into the full set of
 /// [`Outputs`] (pages, assets, static files).
@@ -477,15 +422,15 @@ impl RenderWorld {
 
         for (path, asset) in assets {
             let companions = asset.built.companions.clone();
-            insert_built(&mut all, Output::Asset { path, asset })?;
+            insert_built(&mut all, Output::Asset(OutputAsset { path, asset }))?;
             for companion in companions {
                 insert_built(
                     &mut all,
-                    Output::Companion {
+                    Output::Companion(OutputCompanion {
                         path: companion.path,
                         emit: companion.emit,
                         sha256: companion.sha256,
-                    },
+                    }),
                 )?;
             }
         }
@@ -493,11 +438,11 @@ impl RenderWorld {
         for companion in companions {
             insert_built(
                 &mut all,
-                Output::Companion {
+                Output::Companion(OutputCompanion {
                     path: companion.path,
                     emit: companion.emit,
                     sha256: companion.sha256,
-                },
+                }),
             )?;
         }
 
@@ -521,7 +466,7 @@ impl RenderWorld {
             ));
         }
 
-        Ok(Outputs { all })
+        Ok(Outputs::from(all))
     }
 }
 
@@ -580,10 +525,10 @@ fn add_redirects_file(all: &mut IdHashMap<Output>, world: &DiagWorld) -> Result<
         }
         None => None,
     };
-    all.insert_unique(Output::Generated {
+    all.insert_unique(Output::Generated(OutputGenerated {
         path: REDIRECTS_PATH.to_string(),
         bytes: Bytes::new(file_text(existing.as_deref(), &lines).into_bytes()),
-    })
+    }))
     .ok();
     Ok(())
 }
@@ -605,21 +550,29 @@ fn duplication_error(err: iddqd::errors::DuplicateItem<Output, &Output>) -> (Ren
     let (new, duplicates) = err.into_parts();
     let new_text = match &new {
         Output::Doc(_d) => format_args!("document"), // TODO: source location?
-        Output::Asset { asset, .. } => format_args!("asset {:?}", asset.spec),
-        Output::Companion { path, .. } => format_args!("asset.js chunk \"{}\"", *path),
+        Output::Asset(OutputAsset { asset, .. }) => format_args!("asset {:?}", asset.spec),
+        Output::Companion(OutputCompanion { path, .. }) => {
+            format_args!("asset.js chunk \"{}\"", *path)
+        }
         Output::Static(twyla_core::StaticFile { path: p, .. }) => {
             format_args!("static file \"{}\"", p.display())
         }
-        Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
+        Output::Generated(OutputGenerated { path, .. }) => {
+            format_args!("generated file \"{}\"", *path)
+        }
     };
     let dup_text = match &duplicates[0] {
         Output::Doc(_d) => format_args!("a document"), // TODO: source location?
-        Output::Asset { asset, .. } => format_args!("an asset {:?}", asset.spec),
-        Output::Companion { path, .. } => format_args!("an asset.js chunk \"{}\"", *path),
+        Output::Asset(OutputAsset { asset, .. }) => format_args!("an asset {:?}", asset.spec),
+        Output::Companion(OutputCompanion { path, .. }) => {
+            format_args!("an asset.js chunk \"{}\"", *path)
+        }
         Output::Static(twyla_core::StaticFile { path: p, .. }) => {
             format_args!("static file \"{}\"", p.display())
         }
-        Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
+        Output::Generated(OutputGenerated { path, .. }) => {
+            format_args!("generated file \"{}\"", *path)
+        }
     };
     (
         plain_err(

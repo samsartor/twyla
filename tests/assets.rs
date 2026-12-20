@@ -2,6 +2,8 @@
 // `Bytes` only *looks* interior-mutable to clippy (`Arc` refcount).
 #![allow(clippy::mutable_key_type)]
 
+use twyla_render::output::OutputAsset;
+
 use std::time::Duration;
 
 use twyla::asset::ResolvedAsset;
@@ -36,7 +38,7 @@ fn compile_asset_keys(world: &RenderWorld) -> (String, Vec<String>) {
     let mut keys: Vec<String> = outputs
         .iter()
         .filter_map(|out| match out {
-            Output::Asset { path, .. } => Some(path.clone()),
+            Output::Asset(OutputAsset { path, .. }) => Some(path.clone()),
             _ => None,
         })
         .collect();
