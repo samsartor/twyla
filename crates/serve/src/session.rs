@@ -14,12 +14,12 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::ledger::Dep;
-use crate::project::{ContentScan, TwylaContext};
-use crate::render::{Outputs, RenderError, RenderErrorKind, RenderWorld, plain_err};
-use crate::resolver::Resolver;
-use crate::watch::ChangedPaths;
-pub use crate::watch::{Stamp, WatchSet};
+use twyla_core::project::{ContentScan, TwylaContext};
+use twyla_render::render::{Outputs, RenderError, RenderErrorKind, RenderWorld, plain_err};
+use twyla_render::resolver::Resolver;
+use twyla_watch::ledger::Dep;
+use twyla_watch::watch::ChangedPaths;
+pub use twyla_watch::watch::{Stamp, WatchSet};
 
 /// Persistent compile state for `twyla serve`. See the module docs.
 pub struct DevSession {
@@ -561,7 +561,7 @@ mod tests {
         let r3 = session.rebuild();
         let out = r3.result.unwrap();
         let html = &out.get("index.html").and_then(|o| match o {
-            crate::render::Output::Doc(d) => Some(d.html.clone()),
+            twyla_render::render::Output::Doc(d) => Some(d.html.clone()),
             _ => None,
         });
         assert!(html.as_deref().unwrap_or("").contains("v2"), "{html:?}");
@@ -595,7 +595,7 @@ mod tests {
     /// window: setting an mtime moves the ctime, which can't be set back, so
     /// tests asserting "no content reads" wait it out instead.
     fn settle_ctime() {
-        std::thread::sleep(crate::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
+        std::thread::sleep(twyla_watch::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {
@@ -914,12 +914,12 @@ mod tests {
         ));
         let mut resolver = Resolver::new(&ctx);
         for round in 0..2 {
-            let warned = crate::compile::compile_bundle(
+            let warned = twyla_render::compile::compile_bundle(
                 &ctx,
                 &world,
                 &[main],
                 &mut resolver,
-                &crate::progress::hidden(),
+                &twyla_render::progress::hidden(),
             );
             assert!(warned.output.is_ok(), "round {round}");
             assert!(
@@ -1001,12 +1001,12 @@ mod tests {
         ]);
         let world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
-        let warned = crate::compile::compile_bundle(
+        let warned = twyla_render::compile::compile_bundle(
             &ctx,
             &world,
             &[page_id("content/main.typ")],
             &mut resolver,
-            &crate::progress::hidden(),
+            &twyla_render::progress::hidden(),
         );
         assert!(warned.output.is_err());
         assert!(
@@ -1032,12 +1032,12 @@ mod tests {
         let mut world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
         let error_line = |world: &RenderWorld, resolver: &mut Resolver| {
-            let warned = crate::compile::compile_bundle(
+            let warned = twyla_render::compile::compile_bundle(
                 &ctx,
                 world,
                 &[main],
                 resolver,
-                &crate::progress::hidden(),
+                &twyla_render::progress::hidden(),
             );
             let errors = warned.output.err().expect("expected an output error");
             let error = errors
@@ -1080,12 +1080,12 @@ mod tests {
         let world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
         for round in 0..2 {
-            let warned = crate::compile::compile_bundle(
+            let warned = twyla_render::compile::compile_bundle(
                 &ctx,
                 &world,
                 &[page_id("content/main.typ")],
                 &mut resolver,
-                &crate::progress::hidden(),
+                &twyla_render::progress::hidden(),
             );
             assert!(warned.output.is_ok(), "round {round}");
             assert!(

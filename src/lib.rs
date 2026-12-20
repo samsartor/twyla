@@ -17,8 +17,6 @@
 pub mod build;
 pub mod convert;
 pub mod import;
-pub mod serve;
-pub mod session;
 
 pub use twyla_core::{project, slug};
 pub use twyla_html::{diff, html};
@@ -26,6 +24,7 @@ pub use twyla_render::{
     asset, cache, compile, content, document, examples, lint, progress, redirect, reflect, render,
     resolver, rules,
 };
+pub use twyla_serve::{serve, session};
 pub use twyla_watch::{ledger, watch};
 
 #[cfg(test)]

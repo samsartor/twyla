@@ -1,0 +1,19 @@
+[package]
+name = "twyla-serve"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+comemo.workspace = true
+indicatif.workspace = true
+owo-colors.workspace = true
+percent-encoding.workspace = true
+twyla-core.workspace = true
+twyla-render.workspace = true
+twyla-watch.workspace = true
+
+[dev-dependencies]
+iddqd.workspace = true
+image.workspace = true
+tempfile.workspace = true
+typst.workspace = true

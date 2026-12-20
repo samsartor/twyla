@@ -18,7 +18,7 @@
 //!   → [`Watcher::wait`] for changed paths → [`DevSession::rebuild`] (reset
 //!   FileStore, age comemo, scan `content/` + `static/` once, compile, collect
 //!   the next watch set) → publish → notify browsers. Mirrors typst's own
-//!   `typst watch` loop; see [`crate::watch`] for how the watcher closes the
+//!   `typst watch` loop; see [`twyla_watch::watch`] for how the watcher closes the
 //!   gap between a compile reading a file and the file being subscribed.
 //! - `static/` is part of the same loop: its directories are in the watch set
 //!   (each non-recursively, like `content/`'s), and a static change rebuilds
@@ -50,12 +50,12 @@ use std::time::{Duration, Instant};
 
 use indicatif::MultiProgress;
 use owo_colors::{AnsiColors, OwoColorize, Stream, Style};
+use twyla_core::project::TwylaContext;
+use twyla_render::progress;
+use twyla_render::render::{Emit, Output, Outputs, RenderError};
+use twyla_watch::watch::{ChangedPaths, WatchSet, Watcher};
 
-use crate::progress;
-use crate::project::TwylaContext;
-use crate::render::{Emit, Output, Outputs, RenderError};
 use crate::session::{DevSession, Rebuild};
-use crate::watch::{ChangedPaths, WatchSet, Watcher};
 
 /// All of serve's own logging goes to stderr; color follows that stream's tty.
 const OUT: Stream = Stream::Stderr;
@@ -853,7 +853,7 @@ fn dispatch(state: &ServeState, path: &str) -> Response {
         }
         Some(Output::Generated { path, bytes }) => {
             let content_type = match path.as_str() {
-                crate::redirect::REDIRECTS_PATH => "text/plain; charset=utf-8",
+                twyla_render::redirect::REDIRECTS_PATH => "text/plain; charset=utf-8",
                 _ => mime_for(Path::new(path)),
             };
             return Response::bytes(200, content_type, bytes.as_slice().to_vec());
@@ -1082,9 +1082,9 @@ mod tests {
 
     /// A [`ServeState`] over the compiled `test_site_redirects/` fixture.
     fn redirect_site_state() -> ServeState {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_site_redirects");
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test_site_redirects");
         let ctx = TwylaContext::new(root, None).unwrap();
-        let outputs = crate::render::render_site(&ctx);
+        let outputs = twyla_render::render::render_site(&ctx);
         ServeState {
             ctx,
             term: MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::hidden()),
@@ -1181,8 +1181,8 @@ mod tests {
     fn a_redirect_only_change_reloads() {
         let state = redirect_site_state();
         let before = state.last_output.lock().unwrap();
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_site_redirects");
-        let mut after = crate::render::render_site(&TwylaContext::new(root, None).unwrap());
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test_site_redirects");
+        let mut after = twyla_render::render::render_site(&TwylaContext::new(root, None).unwrap());
         assert_eq!(Published::of(&before), Published::of(&after));
         {
             let site = after.as_mut().unwrap();
@@ -1190,7 +1190,8 @@ mod tests {
             let Output::Doc(doc) = &mut *doc else {
                 panic!("not a doc")
             };
-            doc.meta.as_mut().unwrap().redirect_status = crate::redirect::RedirectStatus(302);
+            doc.meta.as_mut().unwrap().redirect_status =
+                twyla_render::redirect::RedirectStatus(302);
         }
         assert_ne!(Published::of(&before), Published::of(&after));
     }

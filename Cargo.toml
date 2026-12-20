@@ -16,6 +16,7 @@ twyla-asset-image = { path = "crates/asset-image" }
 twyla-asset-typst = { path = "crates/asset-typst" }
 twyla-asset-js = { path = "crates/asset-js" }
 twyla-render = { path = "crates/render" }
+twyla-serve = { path = "crates/serve" }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Typst 0.15.1 plus Twyla's custom introspection hooks, PDF loader export, and
@@ -148,12 +149,11 @@ twyla-core.workspace = true
 twyla-html.workspace = true
 twyla-watch.workspace = true
 twyla-render.workspace = true
+twyla-serve.workspace = true
 clap.workspace = true
 typst-html.workspace = true
 typst-kit = { workspace = true, features = ["timer"] }
 typst-timing.workspace = true
-comemo.workspace = true
-percent-encoding.workspace = true
 html5ever.workspace = true
 pulldown-cmark.workspace = true
 toml.workspace = true
@@ -161,7 +161,6 @@ serde_yaml.workspace = true
 pulldown-cmark-to-cmark.workspace = true
 unscanny.workspace = true
 owo-colors.workspace = true
-indicatif.workspace = true
 
 # The musl release is a fully static binary (runs on any x86_64 Linux,
 # regardless of glibc version), so there's no system OpenSSL to link against:
@@ -172,6 +171,7 @@ typst-kit = { workspace = true, features = ["vendor-openssl"] }
 
 [dev-dependencies]
 base64.workspace = true
+comemo.workspace = true
 hex.workspace = true
 iddqd.workspace = true
 image.workspace = true

@@ -5453,10 +5453,8 @@ dependencies = [
  "html5ever",
  "iddqd",
  "image",
- "indicatif",
  "notify",
  "owo-colors",
- "percent-encoding",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "serde_yaml",
@@ -5466,6 +5464,7 @@ dependencies = [
  "twyla-core",
  "twyla-html",
  "twyla-render",
+ "twyla-serve",
  "twyla-watch",
  "typst",
  "typst-html",
@@ -5635,6 +5634,23 @@ dependencies = [
  "typst-timing",
  "typst-utils",
  "url",
+]
+
+[[package]]
+name = "twyla-serve"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "iddqd",
+ "image",
+ "indicatif",
+ "owo-colors",
+ "percent-encoding",
+ "tempfile",
+ "twyla-core",
+ "twyla-render",
+ "twyla-watch",
+ "typst",
 ]
 
 [[package]]
