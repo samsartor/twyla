@@ -10,7 +10,7 @@
 //! - **Every file access goes through [`SandboxFs`]**, which confines reads
 //!   to the project root (anything else is `NotFound`, which the resolver
 //!   treats as "keep looking"), refuses every write, and records each read,
-//!   probe and directory listing in the dep [ledger](crate::ledger) — so
+//!   probe and directory listing in the dep ledger (`twyla_watch::ledger`) — so
 //!   editing an imported module, a `package.json` or a `tsconfig.json`, or
 //!   creating a file an import would now resolve to, invalidates the asset,
 //!   whether or not the build succeeded.
@@ -34,8 +34,7 @@
 //! [`JsOptions`] is bundled by one [`build_group`] call — one rolldown build
 //! — so modules they share become shared chunks, emitted once. Without code
 //! splitting (`split: false`, `iife`) each entry is a group of its own. The
-//! resolver forms the groups and caches them
-//! ([`Resolver::prebuild_js_groups`](crate::resolver::Resolver::prebuild_js_groups)).
+//! resolver forms the groups and caches them.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
@@ -62,22 +61,22 @@ use rolldown_plugin::{
     HookResolveIdReturn, HookTransformAstArgs, HookTransformAstReturn, HookUsage, Plugin,
     PluginContext, SharedLoadPluginContext,
 };
-use typst::diag::{HintedStrResult, HintedString};
-use typst::foundations::{
+use typst_library::diag::{HintedStrResult, HintedString};
+use typst_library::foundations::{
     Array, Bytes, Content, Dict, Packed, ShowFn, Smart, Str, StyleChain, Value, cast, elem, func,
     scope,
 };
-use typst::loading::{Encoding, Readable};
-use typst::syntax::VirtualRoot;
+use typst_library::loading::{Encoding, Readable};
+use typst_syntax::VirtualRoot;
 
 pub use twyla_core::asset::js::{Format, GroupBuilt, JsOptions, Platform};
-use super::{
+use twyla_core::asset::{
     AssetInput, AssetSpec, Built, Companion, CompanionKind, OutputReq, decode, decode_empty,
     emit_or_request, introspect_asset, resolve_or_request, resolve_path, sha256,
 };
-use crate::ledger::DepRecorder;
-use crate::project::TwylaContext;
-use crate::render::Emit;
+use twyla_core::emit::Emit;
+use twyla_core::project::TwylaContext;
+use twyla_watch::ledger::DepRecorder;
 
 /// Bundle a JavaScript, TypeScript or JSX entry module — and everything it
 /// imports — into fingerprinted JS files with
@@ -307,8 +306,8 @@ impl JsAsset {
     /// The resolved URL of the entry file. Its chunks are emitted with it.
     #[func(contextual)]
     fn url(
-        engine: &mut ::typst::engine::Engine,
-        context: ::comemo::Tracked<::typst::foundations::Context>,
+        engine: &mut ::typst_library::engine::Engine,
+        context: ::comemo::Tracked<::typst_library::foundations::Context>,
         this: Content,
     ) -> HintedStrResult<Str> {
         let elem = this.into_packed::<JsAsset>().unwrap();
@@ -329,8 +328,8 @@ impl JsAsset {
     /// `.read()`, so it would point at a missing file.
     #[func(contextual)]
     fn read(
-        engine: &mut ::typst::engine::Engine,
-        context: ::comemo::Tracked<::typst::foundations::Context>,
+        engine: &mut ::typst_library::engine::Engine,
+        context: ::comemo::Tracked<::typst_library::foundations::Context>,
         this: Content,
         /// The encoding to read the asset with. If `{none}`, returns raw
         /// bytes; otherwise the bytes are decoded as UTF-8 into a string.
@@ -396,8 +395,8 @@ impl JsAsset {
     /// (and so its chunks) for emission, like `.url()`.
     #[func(contextual)]
     fn preload(
-        engine: &mut ::typst::engine::Engine,
-        context: ::comemo::Tracked<::typst::foundations::Context>,
+        engine: &mut ::typst_library::engine::Engine,
+        context: ::comemo::Tracked<::typst_library::foundations::Context>,
         this: Content,
     ) -> HintedStrResult<Array> {
         let elem = this.into_packed::<JsAsset>().unwrap();
@@ -453,7 +452,7 @@ cast! {
         [Value::Str(module), Value::Str(export)] => {
             Self(module.as_str().into(), Some(export.as_str().into()))
         }
-        _ => typst::diag::bail!(
+        _ => typst_library::diag::bail!(
             "expected a module specifier or a `(specifier, export)` array of two strings"
         ),
     },
@@ -587,7 +586,7 @@ fn json(value: &Value) -> HintedStrResult<EcoString> {
 /// Each entry's code is its asset; the chunks and sourcemaps it reaches are
 /// its [companions](Built::companions); the chunks it statically imports
 /// are its [`Built::preload`].
-pub(crate) fn build_group(
+pub fn build_group(
     ctx: &TwylaContext,
     entries: &[PathBuf],
     options: &JsOptions,
@@ -1364,7 +1363,7 @@ impl SandboxFs {
     }
 
     /// Record every symlink on `path` inside the root (itself and its
-    /// ancestors) as a [`DepKind::Stat`](crate::ledger::DepKind::Stat) dep.
+    /// ancestors) as a [`DepKind::Stat`](twyla_watch::ledger::DepKind::Stat) dep.
     /// The resolver follows links to their canonical target and rolldown
     /// reads *that*, so the ledger's reads name the old target: without
     /// these, retargeting a link (to another in-project file, or from an
@@ -2268,4 +2267,125 @@ impl TwylaPlugin {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn default_options() -> JsOptions {
+        JsOptions {
+            minify: false,
+            sourcemap: false,
+            target: None,
+            format: Format::Esm,
+            split: true,
+            platform: Platform::Browser,
+            external: Vec::new(),
+            define: Vec::new(),
+            modules: Vec::new(),
+            inject: Vec::new(),
+        }
+    }
+
+    fn project(files: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("site");
+        std::fs::create_dir_all(root.join("content")).unwrap();
+        for (rel, contents) in files {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let ctx = TwylaContext::new(&root, None).unwrap();
+        (ctx, dir)
+    }
+
+    #[test]
+    fn query_parsing_and_splitting() {
+        assert_eq!(Query::parse("raw").unwrap(), Query::Raw);
+        assert_eq!(Query::parse("url").unwrap(), Query::Url);
+        assert_eq!(Query::parse("inline").unwrap(), Query::Inline);
+        assert_eq!(Query::parse("worker").unwrap(), Query::Worker);
+        assert_eq!(Query::parse("worker&url").unwrap(), Query::WorkerUrl);
+        assert!(Query::parse("raw&url").is_err());
+        assert!(Query::parse("unknown").is_err());
+
+        assert_eq!(split_query("./a.txt?raw"), Some(("./a.txt", "raw")));
+        assert_eq!(split_query("https://example.com/a?x=1"), None);
+        assert_eq!(split_query("./plain.js"), None);
+    }
+
+    #[test]
+    fn path_and_sourcemap_helpers() {
+        assert!(is_root_absolute("/scripts/a.ts"));
+        assert!(!is_root_absolute("//cdn.example/a.js"));
+        assert!(!is_root_absolute("./a.ts"));
+
+        assert_eq!(
+            normalize(Path::new("/a/b/../c/./d.js")),
+            PathBuf::from("/a/c/d.js")
+        );
+
+        let with_map = Bytes::new(b"console.log(1);\n//# sourceMappingURL=main.js.map\n".to_vec());
+        assert_eq!(
+            strip_sourcemap_directive(with_map).as_slice(),
+            b"console.log(1);"
+        );
+        let without_map = Bytes::new(b"console.log(1);\n".to_vec());
+        assert_eq!(
+            strip_sourcemap_directive(without_map).as_slice(),
+            b"console.log(1);\n"
+        );
+    }
+
+    #[test]
+    fn build_group_shares_chunks_and_confines_to_root() {
+        let (ctx, dir) = project(&[
+            ("scripts/shared.ts", "export const msg = \"hello-shared\";\n"),
+            (
+                "scripts/a.ts",
+                "import { msg } from \"./shared\";\nconsole.log(\"a\", msg);\n",
+            ),
+            (
+                "scripts/b.ts",
+                "import { msg } from \"./shared\";\nconsole.log(\"b\", msg);\n",
+            ),
+        ]);
+        let rec = DepRecorder::new();
+        let group = build_group(
+            &ctx,
+            &[
+                ctx.root.join("scripts/a.ts"),
+                ctx.root.join("scripts/b.ts"),
+            ],
+            &default_options(),
+            &rec,
+        );
+        assert_eq!(group.rolldown_builds, 1);
+        let built = group.result.unwrap();
+        assert_eq!(built.len(), 2);
+        assert!(
+            built[0]
+                .companions
+                .iter()
+                .any(|c| c.kind == CompanionKind::Chunk),
+            "expected shared chunk companion"
+        );
+        let deps = rec.take();
+        assert!(deps.iter().any(|d| d.path.ends_with("scripts/shared.ts")));
+
+        // An import escaping the project root fails.
+        std::fs::write(dir.path().join("secret.js"), "export const s = 1;\n").unwrap();
+        std::fs::write(
+            ctx.root.join("scripts/escape.js"),
+            "import { s } from \"../../secret.js\"; console.log(s);\n",
+        )
+        .unwrap();
+        let rec = DepRecorder::new();
+        let failed = build_group(
+            &ctx,
+            &[ctx.root.join("scripts/escape.js")],
+            &default_options(),
+            &rec,
+        );
+        assert!(failed.result.is_err());
+    }
+}

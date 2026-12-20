@@ -5447,8 +5447,6 @@ name = "twyla"
 version = "0.1.0"
 dependencies = [
  "ansi-to-html",
- "anyhow",
- "arcstr",
  "base64 0.22.1",
  "clap",
  "comemo",
@@ -5460,18 +5458,10 @@ dependencies = [
  "indicatif",
  "notify",
  "owo-colors",
- "oxc",
- "oxc_resolver",
  "percent-encoding",
  "pulldown-cmark",
  "pulldown-cmark-to-cmark",
  "rayon",
- "rolldown",
- "rolldown_common",
- "rolldown_error",
- "rolldown_fs",
- "rolldown_plugin",
- "rolldown_resolver",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -5481,6 +5471,7 @@ dependencies = [
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "twyla-asset-image",
+ "twyla-asset-js",
  "twyla-asset-sass",
  "twyla-asset-svg",
  "twyla-asset-typst",
@@ -5516,6 +5507,33 @@ dependencies = [
  "typst-syntax",
  "typst-utils",
  "webp",
+]
+
+[[package]]
+name = "twyla-asset-js"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arcstr",
+ "base64 0.22.1",
+ "comemo",
+ "ecow",
+ "oxc",
+ "oxc_resolver",
+ "rolldown",
+ "rolldown_common",
+ "rolldown_error",
+ "rolldown_fs",
+ "rolldown_plugin",
+ "rolldown_resolver",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "twyla-core",
+ "twyla-watch",
+ "typst-library",
+ "typst-syntax",
+ "typst-utils",
 ]
 
 [[package]]

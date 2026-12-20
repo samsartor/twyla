@@ -2,14 +2,13 @@
 //!
 //! Shared concrete asset data types, specs, option types, results, the
 //! introspection/request protocol, [`twyla_core::asset_methods!`], and the
-//! lightweight `file`/`raw` assets live in [`twyla_core::asset`] and are
-//! re-exported here to preserve existing public paths. The heavyweight
-//! processors (`sass`, `svg`, `image`, `typst_doc`, `js`) live in submodules
-//! here pending extraction into dedicated processor crates.
-
-pub(crate) mod js;
+//! lightweight `file`/`raw` assets live in [`twyla_core::asset`]. Each
+//! heavyweight processor (`sass`, `svg`, `image`, `typst_doc`, `js`) lives in
+//! its own crate (`twyla-asset-*`) and is re-exported here to preserve
+//! existing paths.
 
 pub(crate) use twyla_asset_image as image;
+pub(crate) use twyla_asset_js as js;
 pub(crate) use twyla_asset_sass as sass;
 pub(crate) use twyla_asset_svg as svg;
 pub(crate) use twyla_asset_typst as typst_doc;
@@ -44,5 +43,7 @@ pub fn install(global: &mut Scope) {
     global.bind("asset".into(), Binding::detached(Value::Module(module())));
 }
 
+#[cfg(test)]
+mod js_tests;
 #[cfg(test)]
 mod tests;
