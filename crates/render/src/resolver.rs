@@ -1,5 +1,6 @@
 //! The shared resolver: one place that owns every built asset and discovered
-//! document for a compile, plus each asset's dependency [ledger](crate::ledger)
+//! document for a compile, plus each asset's dependency
+//! [ledger](twyla_watch::ledger)
 //! entries, which drive source-change revalidation and the dev server's watch
 //! set.
 //!
@@ -46,14 +47,15 @@ use iddqd::IdHashMap;
 use typst::World;
 use typst::diag::{SourceDiagnostic, SourceResult};
 
+use twyla_core::project::TwylaContext;
+use twyla_watch::ledger::{self, Dep, DepRecorder, Revalidation};
+
 use crate::asset::{
     AssetReq, AssetSpec, Built, Companion, CompanionKind, OutputReq, Resolution, ResolvedAsset,
     file, hash_spec, image, js, raw, sass, svg, typst_doc,
 };
 use crate::cache::{Cache, Loaded, SpecKey};
 use crate::document::ResolvedDocument;
-use crate::ledger::{self, Dep, DepRecorder, Revalidation};
-use crate::project::TwylaContext;
 use crate::render::Emit;
 use typst::syntax::{FileId, Source, Span};
 use typst_kit::packages::SystemPackages;
@@ -122,8 +124,8 @@ pub struct Resolver {
     pub stats: ResolverStats,
     /// Test hook: panic right after the next asset build, before its deps
     /// are filed, to exercise panic recovery.
-    #[cfg(test)]
-    pub(crate) inject_build_panic: bool,
+    #[doc(hidden)]
+    pub inject_build_panic: bool,
 }
 
 /// A cached build failure. See the module docs.
@@ -204,7 +206,6 @@ impl Resolver {
             packages: crate::render::system_packages(ctx),
             cache: Cache::new(&ctx.root, ctx.cache_dir.clone()),
             stats: ResolverStats::default(),
-            #[cfg(test)]
             inject_build_panic: false,
         }
     }
@@ -550,8 +551,8 @@ impl Resolver {
     }
 
     /// How many `asset.js` group builds are cached (for tests).
-    #[cfg(test)]
-    pub(crate) fn js_group_count(&self) -> usize {
+    #[doc(hidden)]
+    pub fn js_group_count(&self) -> usize {
         self.js_groups.len()
     }
 
@@ -697,7 +698,6 @@ impl Resolver {
             if let Ok(built) = &mut group.result {
                 built.iter_mut().for_each(|built| self.cache.absorb(built));
             }
-            #[cfg(test)]
             if std::mem::take(&mut self.inject_build_panic) {
                 panic!("injected asset build panic");
             }
@@ -800,7 +800,6 @@ impl Resolver {
             // The recorder belongs to the resolver, not the build: whatever
             // the build touched before failing (or panicking) is kept.
             let fetched = self.fetch(world, &req.spec, req.span, &self.building);
-            #[cfg(test)]
             if std::mem::take(&mut self.inject_build_panic) {
                 panic!("injected asset build panic");
             }

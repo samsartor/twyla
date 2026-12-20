@@ -4,11 +4,11 @@
 
 use std::time::Duration;
 
-use super::*;
-use crate::project::TwylaContext;
-use crate::render::{Output, RenderWorld};
-use crate::resolver::Resolver;
-use crate::session::DevSession;
+use twyla::asset::ResolvedAsset;
+use twyla::project::TwylaContext;
+use twyla::render::{Output, RenderWorld};
+use twyla::resolver::Resolver;
+use twyla::session::DevSession;
 
 fn site(files: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();

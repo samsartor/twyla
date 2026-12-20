@@ -14,27 +14,18 @@
 //! - [`ledger`] — what each build read from disk, recorded at access time.
 //! - [`cache`] — the on-disk asset cache under `.twyla/cache`.
 
-pub mod asset;
 pub mod build;
-pub mod cache;
-pub mod compile;
-pub mod content;
 pub mod convert;
-pub mod document;
-pub mod examples;
 pub mod import;
-pub mod lint;
-pub mod progress;
-pub mod redirect;
-pub mod reflect;
-pub mod render;
-pub mod resolver;
-pub mod rules;
 pub mod serve;
 pub mod session;
 
 pub use twyla_core::{project, slug};
 pub use twyla_html::{diff, html};
+pub use twyla_render::{
+    asset, cache, compile, content, document, examples, lint, progress, redirect, reflect, render,
+    resolver, rules,
+};
 pub use twyla_watch::{ledger, watch};
 
 #[cfg(test)]

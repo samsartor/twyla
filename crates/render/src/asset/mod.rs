@@ -42,8 +42,3 @@ pub fn module() -> Module {
 pub fn install(global: &mut Scope) {
     global.bind("asset".into(), Binding::detached(Value::Module(module())));
 }
-
-#[cfg(test)]
-mod js_tests;
-#[cfg(test)]
-mod tests;

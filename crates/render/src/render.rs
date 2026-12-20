@@ -32,18 +32,19 @@ use typst_kit::fonts::FontStore;
 use typst_kit::packages::SystemPackages;
 use typst_library::Feature;
 
+use twyla_core::project::{ContentScan, TwylaContext};
+use twyla_watch::ledger::{self, Dep};
+use twyla_watch::watch::{ChangedPaths, Stamp};
+
 use crate::asset::ResolvedAsset;
 use crate::compile::CompiledBundle;
 use crate::document::ResolvedDocument;
-use crate::ledger::{self, Dep};
 use crate::progress;
-use crate::project::{ContentScan, TwylaContext};
 use crate::resolver::Resolver;
-use crate::watch::{ChangedPaths, Stamp};
 
 pub use twyla_core::emit::Emit;
-pub(crate) use twyla_core::packages::{locate_package, system_packages};
 use twyla_core::emit::{copy_new, create_new, replace_via_temp};
+pub(crate) use twyla_core::packages::{locate_package, system_packages};
 
 /// A pre-rendered render/compile failure.
 ///
@@ -74,9 +75,8 @@ pub enum RenderErrorKind {
     Compile,
     /// The bundle didn't contain the expected HTML documents.
     Bundle,
-    /// The compile panicked. Caught by the dev server's
-    /// [`DevSession`](crate::session::DevSession) so a twyla bug shows up in
-    /// the browser instead of killing hot reload.
+    /// The compile panicked. Caught by the dev server's `DevSession` so a twyla
+    /// bug shows up in the browser instead of killing hot reload.
     Panic,
 }
 
@@ -266,7 +266,7 @@ pub fn render_site(ctx: &TwylaContext) -> Result<Outputs, RenderError> {
 
 /// A render failure with no source span (setup/layout/bundle problems). The
 /// message is shown verbatim — there's no snippet to draw.
-pub(crate) fn plain_err(msg: impl Into<String>, kind: RenderErrorKind) -> RenderError {
+pub fn plain_err(msg: impl Into<String>, kind: RenderErrorKind) -> RenderError {
     let msg = msg.into();
     let html = to_html(&msg);
     RenderError {
@@ -346,9 +346,8 @@ fn emit_warnings(world: &dyn DiagnosticWorld, warnings: &[SourceDiagnostic]) {
 ///
 /// Wraps a [`FileStore`] (which handles source/byte caching, dependency
 /// tracking via slot-access flags, and in-place stale-source reuse on
-/// reset). For `twyla serve`, one instance lives in a
-/// [`DevSession`](crate::session::DevSession) so the comemo cache survives
-/// between compiles. For one-shot
+/// reset). For `twyla serve`, one instance lives in a `DevSession` so the
+/// comemo cache survives between compiles. For one-shot
 /// CLI commands, we just build one, compile, drop.
 pub struct RenderWorld {
     pub ctx: TwylaContext,
@@ -443,8 +442,8 @@ impl RenderWorld {
 
     /// Swap the cached bytes of an earlier read of `path`, leaving its stamp:
     /// what a stamp-preserving edit looks like to [`TwylaLoader::reuse`].
-    #[cfg(test)]
-    pub(crate) fn tamper_cached_read(&self, path: &Path, bytes: &[u8]) {
+    #[doc(hidden)]
+    pub fn tamper_cached_read(&self, path: &Path, bytes: &[u8]) {
         let mut unchanged = self.files.loader().unchanged.lock().unwrap();
         let entry = unchanged.get_mut(path).expect("path was read and cached");
         entry.1 = Bytes::new(bytes.to_vec());
@@ -761,19 +760,11 @@ fn install_sys(global: &mut Scope) {
 }
 
 /// The embedded fonts, then the system's.
-#[cfg(not(test))]
-fn load_fonts() -> FontStore {
-    let mut fonts = FontStore::new();
-    fonts.extend(typst_kit::fonts::embedded());
-    fonts.extend(typst_kit::fonts::system());
-    fonts
-}
-
-/// Test builds: the same fonts in the same order, but the system scan (and
-/// parsing the embedded fonts) happens once per test process instead of once
-/// per world — it takes seconds in a debug build, and the end-to-end tests
-/// (`crate::invariants`) build hundreds of cold worlds.
-#[cfg(test)]
+///
+/// The system scan and embedded font parsing happen once per process instead of
+/// once per world: normal CLI commands only build one world anyway (and `serve`
+/// explicitly enumerates fonts once at startup), while downstream test suites
+/// build hundreds of cold worlds across crates.
 fn load_fonts() -> FontStore {
     use std::sync::OnceLock;
     use typst::text::FontInfo;

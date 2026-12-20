@@ -3,7 +3,7 @@
 //! After a render, every page's final HTML (what `twyla build` writes and
 //! `twyla serve` serves) runs through [`LINTS`]. A lint reads the page through
 //! a [`Page`]: its output path, raw HTML, twyla `document` metadata, its own
-//! URL, and a lazily parsed [`crate::html`] tree, so a page no lint needs is
+//! URL, and a lazily parsed [`twyla_html::html`] tree, so a page no lint needs is
 //! never parsed. Findings become warnings in twyla's usual diagnostic style,
 //! attributed to the page's source. Lints never fail a build.
 //!
@@ -20,9 +20,10 @@ use typst::diag::SourceDiagnostic;
 use typst::syntax::{Span, SyntaxKind};
 use url::Url;
 
+use twyla_core::project::build_document_url;
+use twyla_html::html::{Element, Node, parse_html};
+
 use crate::document::ResolvedDocument;
-use crate::html::{Element, Node, parse_html};
-use crate::project::build_document_url;
 use crate::redirect::{PLACEHOLDER_ORIGIN, Redirect};
 
 /// One page's emitted HTML, as a lint sees it.

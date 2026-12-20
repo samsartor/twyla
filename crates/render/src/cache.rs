@@ -1,5 +1,5 @@
 //! The on-disk asset cache, under `.twyla/cache` in the project root
-//! ([`TwylaContext::cache_dir`](crate::project::TwylaContext::cache_dir)).
+//! ([`TwylaContext::cache_dir`](twyla_core::project::TwylaContext::cache_dir)).
 //!
 //! ```text
 //! .twyla/cache/
@@ -60,8 +60,9 @@ use sha2::{Digest, Sha256};
 use twyla_core::emit::{create_new, replace_via_temp, run_name};
 use typst::diag::SourceDiagnostic;
 
+use twyla_watch::ledger::{self, Dep, Revalidation};
+
 use crate::asset::{AssetSpec, Built, Companion, CompanionKind};
-use crate::ledger::{self, Dep, Revalidation};
 use crate::render::Emit;
 
 /// The version of the entry format. Bump it on any change to [`Entry`] or to

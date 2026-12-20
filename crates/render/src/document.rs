@@ -17,8 +17,8 @@ use typst::foundations::{
 use typst::introspection::{History, Introspect, Introspector, Location};
 use typst::syntax::{FileId, Span};
 
-use crate::project::{TwylaContext, present_output};
 use crate::redirect::{Redirect, RedirectStatus};
+use twyla_core::project::{TwylaContext, present_output};
 
 /// Defines a page of the website.
 ///

@@ -26,13 +26,14 @@ use typst_library::model::{DocumentElem, DocumentInfo, Numbering};
 use typst_library::routines::{Arenas, RealizationKind};
 use typst_utils::Protected;
 
+use twyla_core::project::{TwylaContext, present_output};
+
 use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
 use crate::document::{
     DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentOutput, DocumentsArrayIntrospect,
     ResolvedDocument, ResolvedDocumentIntrospect, TwylaDocument, derive_output,
 };
 use crate::progress;
-use crate::project::{TwylaContext, present_output};
 use crate::redirect::{Redirect, RedirectStatus};
 use crate::resolver::Resolver;
 
@@ -836,9 +837,9 @@ fn deduplicate(mut diags: EcoVec<SourceDiagnostic>) -> EcoVec<SourceDiagnostic> 
 
 #[cfg(test)]
 mod tests {
-    use crate::project::TwylaContext;
     use crate::render::RenderWorld;
     use crate::resolver::Resolver;
+    use twyla_core::project::TwylaContext;
 
     /// First-page HTML from one compile of a one-file site (tempdir harness,
     /// mirrors `crate::asset::tests`).

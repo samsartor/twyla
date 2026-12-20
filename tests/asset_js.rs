@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::project::TwylaContext;
-use crate::render::{Output, Outputs, RenderWorld};
-use crate::resolver::{Resolver, ResolverStats};
-use crate::session::DevSession;
+use twyla::project::TwylaContext;
+use twyla::render::{Output, Outputs, RenderWorld};
+use twyla::resolver::{Resolver, ResolverStats};
+use twyla::session::DevSession;
 
 /// A project at `<tmp>/site` (so `<tmp>` is a writable "outside"), with
 /// `files` written relative to it (`../x` lands outside).
@@ -1139,7 +1139,7 @@ fn serve_rebuilds_a_group_only_when_it_changes() {
             .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
             .unwrap();
     }
-    std::thread::sleep(crate::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
+    std::thread::sleep(twyla::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
     let mut session = DevSession::new(&ctx).unwrap();
     let rebuild = |session: &mut DevSession| session.rebuild().result.unwrap();
     let cold = |ctx: &TwylaContext| tree(&compile(ctx).unwrap());
