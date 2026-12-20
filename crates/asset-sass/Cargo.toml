@@ -1,0 +1,17 @@
+[package]
+name = "twyla-asset-sass"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+comemo.workspace = true
+ecow.workspace = true
+grass.workspace = true
+twyla-core.workspace = true
+twyla-watch.workspace = true
+typst-library.workspace = true
+typst-syntax.workspace = true
+typst-utils.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

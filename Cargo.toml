@@ -10,6 +10,7 @@ edition = "2024"
 twyla-core = { path = "crates/core" }
 twyla-html = { path = "crates/html" }
 twyla-watch = { path = "crates/watch" }
+twyla-asset-sass = { path = "crates/asset-sass" }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Typst 0.15.1 plus Twyla's custom introspection hooks, PDF loader export, and
@@ -141,6 +142,7 @@ edition.workspace = true
 twyla-core.workspace = true
 twyla-html.workspace = true
 twyla-watch.workspace = true
+twyla-asset-sass.workspace = true
 clap.workspace = true
 typst.workspace = true
 typst-bundle.workspace = true
@@ -164,7 +166,6 @@ html5ever.workspace = true
 pulldown-cmark.workspace = true
 toml.workspace = true
 serde_yaml.workspace = true
-grass.workspace = true
 image.workspace = true
 webp.workspace = true
 slug.workspace = true

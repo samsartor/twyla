@@ -5453,7 +5453,6 @@ dependencies = [
  "clap",
  "comemo",
  "ecow",
- "grass",
  "hex",
  "html5ever",
  "iddqd",
@@ -5482,6 +5481,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
+ "twyla-asset-sass",
  "twyla-core",
  "twyla-html",
  "twyla-watch",
@@ -5500,6 +5500,21 @@ dependencies = [
  "unscanny",
  "url",
  "webp",
+]
+
+[[package]]
+name = "twyla-asset-sass"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "ecow",
+ "grass",
+ "tempfile",
+ "twyla-core",
+ "twyla-watch",
+ "typst-library",
+ "typst-syntax",
+ "typst-utils",
 ]
 
 [[package]]
