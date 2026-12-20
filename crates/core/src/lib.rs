@@ -6,6 +6,12 @@
 //!
 //! - [`project`] — project layout, configuration, URL/output path rules, and
 //!   content tree scanning.
+//! - [`document`] — shared [`document::ResolvedDocument`] and
+//!   [`document::DeclSpan`] metadata types.
+//! - [`redirect`] — validated [`redirect::Redirect`] target and
+//!   [`redirect::RedirectStatus`] types.
+//! - [`output`] — shared [`output::Output`] and [`output::OutputDoc`] site
+//!   output items.
 //! - [`emit`] — [`emit::Emit`] output payloads and atomic temp-file writing
 //!   helpers shared by builds, serving, and the on-disk cache.
 //! - [`asset`] — concrete [`asset::AssetSpec`] and per-processor option types,
@@ -19,8 +25,11 @@
 //! - [`slug`] — ASCII and Hugo/goldmark slugification helpers.
 
 pub mod asset;
+pub mod document;
 pub mod emit;
 pub mod mime;
+pub mod output;
 pub mod packages;
 pub mod project;
+pub mod redirect;
 pub mod slug;

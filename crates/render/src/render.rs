@@ -8,12 +8,11 @@
 //! compile once, and drop it.
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::{fmt, fs, io};
 
-use iddqd::{IdHashItem, IdHashMap, id_upcast};
+use iddqd::IdHashMap;
 use indicatif::MultiProgress;
 
 use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
@@ -38,12 +37,11 @@ use twyla_watch::watch::{ChangedPaths, Stamp};
 
 use crate::asset::ResolvedAsset;
 use crate::compile::CompiledBundle;
-use crate::document::ResolvedDocument;
 use crate::progress;
 use crate::resolver::Resolver;
 
 pub use twyla_core::emit::Emit;
-use twyla_core::emit::{copy_new, create_new, replace_via_temp};
+pub use twyla_core::output::{Output, OutputDoc};
 pub(crate) use twyla_core::packages::{locate_package, system_packages};
 
 /// A pre-rendered render/compile failure.
@@ -94,108 +92,6 @@ impl fmt::Display for RenderError {
 }
 
 impl std::error::Error for RenderError {}
-
-/// One routed page emerging from the bundle compile.
-#[derive(Debug, Clone)]
-pub struct OutputDoc {
-    pub output_path: String,
-    pub html: String,
-    /// The page's twyla `document` metadata. Only `None` if the user produced a
-    /// raw Typst document without going through twyla somehow.
-    pub meta: Option<ResolvedDocument>,
-}
-
-#[derive(Debug)]
-pub enum Output {
-    Doc(OutputDoc),
-    Asset {
-        path: String,
-        asset: Arc<ResolvedAsset>,
-    },
-    /// A file emitted alongside an asset ([`Companion`](crate::asset::Companion)):
-    /// an `asset.js` chunk or sourcemap. Several entries can share one (a
-    /// common chunk); it's still one output.
-    Companion {
-        path: String,
-        emit: Emit,
-        sha256: [u8; 32],
-    },
-    Static(String, PathBuf),
-    /// A file twyla generates from the whole site rather than from one page or
-    /// asset — today only `_redirects` (see [`crate::redirect::REDIRECTS_PATH`]).
-    Generated {
-        path: String,
-        bytes: Bytes,
-    },
-}
-
-impl Output {
-    /// The root-relative `/`-separated output path — this output's key in
-    /// [`Outputs`] and its destination under the build dir.
-    pub fn key(&self) -> &str {
-        match self {
-            Output::Doc(d) => d.output_path.as_str(),
-            Output::Asset { path, .. } => path,
-            Output::Companion { path, .. } => path,
-            Output::Static(f, _) => f,
-            Output::Generated { path, .. } => path,
-        }
-    }
-
-    /// SHA-256 of a built output's bytes (an asset or companion). What
-    /// [`insert_built`] compares to tell a harmless duplicate from a conflict.
-    fn digest(&self) -> Option<[u8; 32]> {
-        match self {
-            Output::Asset { asset, .. } => Some(asset.built.sha256),
-            Output::Companion { sha256, .. } => Some(*sha256),
-            Output::Doc(_) | Output::Static(..) | Output::Generated { .. } => None,
-        }
-    }
-
-    /// Write this output to `dest`, replacing whatever is there: page HTML
-    /// is written, assets are linked from the cache (see [`Emit::write_to`]),
-    /// static files are copied.
-    pub fn write_to(&self, dest: &Path) -> io::Result<()> {
-        match self {
-            Output::Doc(d) => {
-                replace_via_temp(dest, |tmp| create_new(tmp)?.write_all(d.html.as_bytes()))
-            }
-            Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
-            Output::Companion { emit, .. } => emit.write_to(dest),
-            Output::Static(_, src) => replace_via_temp(dest, |tmp| copy_new(src, tmp)),
-            Output::Generated { bytes, .. } => {
-                replace_via_temp(dest, |tmp| create_new(tmp)?.write_all(bytes))
-            }
-        }
-    }
-}
-
-/// Every file under `static/` as an [`Output::Static`]. A missing `static/`
-/// yields nothing.
-pub fn static_outputs(ctx: &TwylaContext) -> Result<Vec<Output>, String> {
-    Ok(ctx
-        .static_files()?
-        .into_iter()
-        .map(|(key, path)| Output::Static(key, path))
-        .collect())
-}
-
-/// One `static/` file as an [`Output::Static`], keyed by its root-relative
-/// `/`-separated path (`static/site.css` → `site.css`).
-pub fn static_output(ctx: &TwylaContext, path: &Path) -> Option<Output> {
-    ctx.static_entry(path)
-        .map(|(key, path)| Output::Static(key, path))
-}
-
-impl IdHashItem for Output {
-    type Key<'a> = &'a str;
-
-    fn key(&self) -> &str {
-        Output::key(self)
-    }
-
-    id_upcast!();
-}
 
 /// Everything one compile produces, keyed by output path: compiled pages
 /// (with their harvested metadata), processed assets, and static files. The
@@ -604,7 +500,7 @@ impl RenderWorld {
         for out in scan
             .static_files
             .iter()
-            .filter_map(|path| static_output(&self.ctx, path))
+            .filter_map(|path| self.ctx.static_output(path))
         {
             if let Err(err) = all.insert_unique(out) {
                 return Err(duplication_error(err).0);

@@ -16,6 +16,7 @@ typst-kit = { workspace = true, features = ["system-packages", "system-downloade
 typst-library.workspace = true
 typst-syntax.workspace = true
 typst-utils.workspace = true
+url.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
 typst-kit = { workspace = true, features = ["vendor-openssl"] }

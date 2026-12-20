@@ -17,7 +17,7 @@ use std::{
 
 use twyla_watch::watch::{EntryKind, Stamp};
 
-use crate::asset;
+use crate::{asset, output::Output};
 
 /// Everything a twyla command needs to operate on a project. Cheap to
 /// clone — paths are owned `PathBuf`s, no heavy state.
@@ -211,9 +211,9 @@ impl TwylaContext {
         scan
     }
 
-    /// Every file under `static/` as `(key, source_path)` pairs, sorted by
-    /// source path. A missing `static/` yields nothing.
-    pub fn static_files(&self) -> Result<Vec<(String, PathBuf)>, String> {
+    /// Every file under `static/` as an [`Output::Static`]. A missing
+    /// `static/` yields nothing.
+    pub fn static_outputs(&self) -> Result<Vec<Output>, String> {
         let static_dir = self.static_dir();
         let (mut files, mut errors) = (Vec::new(), Vec::new());
         if static_dir.is_dir() {
@@ -231,15 +231,15 @@ impl TwylaContext {
         files.sort();
         Ok(files
             .iter()
-            .filter_map(|path| self.static_entry(path))
+            .filter_map(|path| self.static_output(path))
             .collect())
     }
 
-    /// One `static/` file as `(key, source_path)`, keyed by its root-relative
+    /// One `static/` file as an [`Output::Static`], keyed by its root-relative
     /// `/`-separated path (`static/site.css` → `site.css`).
-    pub fn static_entry(&self, path: &Path) -> Option<(String, PathBuf)> {
+    pub fn static_output(&self, path: &Path) -> Option<Output> {
         let rel = path.strip_prefix(self.static_dir()).ok()?;
-        Some((path_key(rel), path.to_path_buf()))
+        Some(Output::Static(path_key(rel), path.to_path_buf()))
     }
 
     /// Bundle-relative directory compiled HTML files are emitted into, e.g.
@@ -274,7 +274,7 @@ impl TwylaContext {
 
     /// The project's single source of truth for resolving an explicit
     /// `document(output: ..)` string to a bundle-relative output path
-    /// (`/`-separated, no leading slash — the output map key form).
+    /// (`/`-separated, no leading slash — the [`Output`] map key form).
     ///
     /// A leading `/` means **bundle-root-absolute** (`"/feed.xml"` → `feed.xml`),
     /// matching Typst's own path idiom; the `anchor` is then irrelevant.
