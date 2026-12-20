@@ -1,8 +1,9 @@
 //! Site output item types ([`Output`] and [`OutputDoc`]).
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+use twyla_core::StaticFile;
 
 use iddqd::{IdHashItem, id_upcast};
 use twyla_core::emit::{Emit, copy_new, create_new, replace_via_temp};
@@ -36,7 +37,7 @@ pub enum Output {
         emit: Emit,
         sha256: [u8; 32],
     },
-    Static(String, PathBuf),
+    Static(StaticFile),
     /// A file twyla generates from the whole site rather than from one page or
     /// asset — today only `_redirects`.
     Generated {
@@ -53,7 +54,7 @@ impl Output {
             Output::Doc(d) => d.output_path.as_str(),
             Output::Asset { path, .. } => path,
             Output::Companion { path, .. } => path,
-            Output::Static(f, _) => f,
+            Output::Static(file) => &file.key,
             Output::Generated { path, .. } => path,
         }
     }
@@ -78,7 +79,7 @@ impl Output {
             }
             Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
             Output::Companion { emit, .. } => emit.write_to(dest),
-            Output::Static(_, src) => replace_via_temp(dest, |tmp| copy_new(src, tmp)),
+            Output::Static(file) => replace_via_temp(dest, |tmp| copy_new(&file.path, tmp)),
             Output::Generated { bytes, .. } => {
                 replace_via_temp(dest, |tmp| create_new(tmp)?.write_all(bytes))
             }
@@ -94,4 +95,10 @@ impl IdHashItem for Output {
     }
 
     id_upcast!();
+}
+
+impl From<StaticFile> for Output {
+    fn from(file: StaticFile) -> Self {
+        Self::Static(file)
+    }
 }

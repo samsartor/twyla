@@ -51,8 +51,8 @@ use std::time::{Duration, Instant};
 use indicatif::MultiProgress;
 use owo_colors::{AnsiColors, OwoColorize, Stream, Style};
 use twyla_core::fs::{ChangedPaths, WatchSet};
+use twyla_core::project::TwylaContext;
 use twyla_render::progress;
-use twyla_render::project::TwylaContext;
 use twyla_render::render::{Emit, Output, Outputs, RenderError};
 use twyla_watch::Watcher;
 
@@ -406,7 +406,7 @@ impl Published {
         };
         for out in site.iter() {
             match out {
-                Output::Static(key, _) => {
+                Output::Static(twyla_core::StaticFile { key, .. }) => {
                     published.static_keys.insert(key.clone());
                 }
                 Output::Doc(doc) => {
@@ -1075,8 +1075,11 @@ mod tests {
     fn outputs(static_dir: &Path, statics: &[&str]) -> Result<Outputs, RenderError> {
         let mut all = iddqd::IdHashMap::new();
         for key in statics {
-            all.insert_unique(Output::Static(key.to_string(), static_dir.join(key)))
-                .unwrap();
+            all.insert_unique(Output::Static(twyla_core::StaticFile {
+                key: key.to_string(),
+                path: static_dir.join(key),
+            }))
+            .unwrap();
         }
         Ok(Outputs { all })
     }

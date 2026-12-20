@@ -37,8 +37,8 @@ use twyla_core::ledger::{self, Dep};
 use crate::asset::ResolvedAsset;
 use crate::compile::CompiledBundle;
 use crate::progress;
-use crate::project::{ContentScan, TwylaContext};
 use crate::resolver::Resolver;
+use twyla_core::project::{ContentScan, TwylaContext};
 
 pub use crate::output::{Output, OutputDoc};
 pub use twyla_core::emit::Emit;
@@ -505,6 +505,7 @@ impl RenderWorld {
             .static_files
             .iter()
             .filter_map(|path| self.ctx.static_output(path))
+            .map(Output::from)
         {
             if let Err(err) = all.insert_unique(out) {
                 return Err(duplication_error(err).0);
@@ -561,9 +562,11 @@ fn add_redirects_file(all: &mut IdHashMap<Output>, world: &DiagWorld) -> Result<
     lines.sort();
 
     let existing = match all.remove(REDIRECTS_PATH) {
-        Some(Output::Static(_, src)) => Some(fs::read_to_string(&src).map_err(|e| {
-            setup_err(format!("reading {} to merge redirects: {e}", src.display()))
-        })?),
+        Some(Output::Static(twyla_core::StaticFile { path: src, .. })) => {
+            Some(fs::read_to_string(&src).map_err(|e| {
+                setup_err(format!("reading {} to merge redirects: {e}", src.display()))
+            })?)
+        }
         Some(other) => {
             let path = other.key().to_string();
             all.insert_unique(other).ok();
@@ -604,14 +607,18 @@ fn duplication_error(err: iddqd::errors::DuplicateItem<Output, &Output>) -> (Ren
         Output::Doc(_d) => format_args!("document"), // TODO: source location?
         Output::Asset { asset, .. } => format_args!("asset {:?}", asset.spec),
         Output::Companion { path, .. } => format_args!("asset.js chunk \"{}\"", *path),
-        Output::Static(_, p) => format_args!("static file \"{}\"", p.display()),
+        Output::Static(twyla_core::StaticFile { path: p, .. }) => {
+            format_args!("static file \"{}\"", p.display())
+        }
         Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
     };
     let dup_text = match &duplicates[0] {
         Output::Doc(_d) => format_args!("a document"), // TODO: source location?
         Output::Asset { asset, .. } => format_args!("an asset {:?}", asset.spec),
         Output::Companion { path, .. } => format_args!("an asset.js chunk \"{}\"", *path),
-        Output::Static(_, p) => format_args!("static file \"{}\"", p.display()),
+        Output::Static(twyla_core::StaticFile { path: p, .. }) => {
+            format_args!("static file \"{}\"", p.display())
+        }
         Output::Generated { path, .. } => format_args!("generated file \"{}\"", *path),
     };
     (

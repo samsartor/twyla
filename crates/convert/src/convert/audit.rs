@@ -23,9 +23,9 @@
 use std::collections::{BTreeMap, HashSet};
 
 use crate::convert::report::Finding;
+use twyla_core::project::TwylaContext;
 use twyla_html::diff::{RelaxConfig, RelaxationRule};
 use twyla_html::{self as html, Element, LinkClass, Node};
-use twyla_render::project::TwylaContext;
 
 /// A page to audit: its manifest key (the base for relative-URL resolution)
 /// plus its parsed tree.

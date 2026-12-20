@@ -70,7 +70,7 @@ use twyla_core::asset::{
 };
 use twyla_core::emit::Emit;
 use twyla_core::ledger::DepRecorder;
-use twyla_core::project::AssetContext;
+use twyla_core::project::TwylaContext;
 
 /// `format`: what kind of script to produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
@@ -321,7 +321,7 @@ fn json(value: &Value) -> HintedStrResult<EcoString> {
 /// its [companions](Built::companions); the chunks it statically imports
 /// are its [`Built::preload`].
 pub fn build_group(
-    ctx: &AssetContext,
+    ctx: &TwylaContext,
     entries: &[PathBuf],
     options: &JsOptions,
     rec: &DepRecorder,
@@ -677,7 +677,7 @@ fn new_resolver(
 
 /// One rolldown build of `entries`, with the tsconfig-derived `transform`.
 async fn bundle(
-    ctx: &AssetContext,
+    ctx: &TwylaContext,
     entries: &[PathBuf],
     options: &JsOptions,
     transform: BundlerTransformOptions,
@@ -972,7 +972,7 @@ async fn bundle(
 /// The build's defines: the user's, plus `import.meta.env.BASE_URL` (the
 /// prefix of every twyla URL, with a trailing slash) unless the user's
 /// define sets it or something containing it.
-fn define(ctx: &AssetContext, options: &JsOptions) -> Vec<(String, String)> {
+fn define(ctx: &TwylaContext, options: &JsOptions) -> Vec<(String, String)> {
     const BASE_URL: &str = "import.meta.env.BASE_URL";
     let mut define: Vec<(String, String)> = options
         .define
@@ -1242,7 +1242,7 @@ struct TwylaPlugin {
     /// plugin error drops the error's message, so the build reports these.
     refused: Arc<Mutex<Vec<String>>>,
     /// For `?url` imports' output paths and URLs.
-    ctx: AssetContext,
+    ctx: TwylaContext,
     /// For `?raw`/`?url`/`?inline` imports' reads, which the plugin does
     /// itself (confined and recorded like every other read).
     fs: SandboxFs,
@@ -2019,7 +2019,7 @@ mod tests {
         }
     }
 
-    fn project(files: &[(&str, &str)]) -> (AssetContext, tempfile::TempDir) {
+    fn project(files: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("site");
         std::fs::create_dir_all(root.join("content")).unwrap();
@@ -2028,7 +2028,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, contents).unwrap();
         }
-        let ctx = AssetContext::new(root.canonicalize().unwrap(), None);
+        let ctx = TwylaContext::new(root, None).unwrap();
         (ctx, dir)
     }
 

@@ -1,5 +1,5 @@
 //! The on-disk asset cache, under `.twyla/cache` in the project root
-//! ([`TwylaContext::cache_dir`](crate::project::TwylaContext::cache_dir)).
+//! ([`TwylaContext::cache_dir`](twyla_core::project::TwylaContext::cache_dir)).
 //!
 //! ```text
 //! .twyla/cache/

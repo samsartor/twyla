@@ -16,8 +16,8 @@ use typst::foundations::{
 use typst::introspection::{History, Introspect, Introspector, Location};
 use typst::syntax::{FileId, Span};
 
-use crate::project::{TwylaContext, present_output};
 use crate::redirect::{Redirect, RedirectStatus};
+use twyla_core::project::{TwylaContext, present_output};
 
 /// One resolved page of the site: its `document` metadata plus its body and
 /// originating source. The single page type, produced two ways — harvested from

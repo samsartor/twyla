@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use twyla_render::project::TwylaContext;
+use twyla_core::project::TwylaContext;
 
 pub use super::zola::MappedPage;
 

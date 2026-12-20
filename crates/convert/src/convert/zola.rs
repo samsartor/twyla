@@ -19,8 +19,8 @@
 
 use std::path::{Path, PathBuf};
 
+use twyla_core::project::TwylaContext;
 use twyla_core::slug::slugify;
-use twyla_render::project::TwylaContext;
 
 /// A markdown source mapped to its twyla neighbour and route.
 #[derive(Debug, Clone, PartialEq, Eq)]

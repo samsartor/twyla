@@ -404,13 +404,13 @@ pub struct ResolvedAsset {
     /// Bundle-relative output path, e.g. `assets/main-<hash>.css`.
     pub output_path: String,
     /// The public, root-relative URL for the auto output (`output_path` resolved
-    /// through [`TwylaContext::asset_url`](crate::project::TwylaContext::asset_url),
+    /// through [`TwylaContext::asset_url`](twyla_core::project::TwylaContext::asset_url),
     /// so it folds in any `base_url`).
     pub url: String,
     /// Per-output-policy resolved paths/URLs for `.url()` usages.
     pub resolutions: Vec<Resolution>,
     /// Public URLs of [`Built::preload`] (each resolved through
-    /// [`TwylaContext::asset_url`](crate::project::TwylaContext::asset_url),
+    /// [`TwylaContext::asset_url`](twyla_core::project::TwylaContext::asset_url),
     /// like `url`): what `asset.js(..).preload()` returns.
     pub preload: Vec<String>,
     /// How this asset is used *this compile* — the union of [`OutputReq`]s over

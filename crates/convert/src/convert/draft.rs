@@ -12,7 +12,7 @@ use crate::convert::report::Finding;
 use crate::convert::zola::MappedPage;
 use crate::convert::{ConvertMode, SourceFormat};
 use crate::import::{import_hugo_md, import_md};
-use twyla_render::project::TwylaContext;
+use twyla_core::project::TwylaContext;
 
 /// Ensure each mapped page has a `.typ` per `mode`, and (when generating)
 /// bootstrap a placeholder `templates/lib.typ`. Returns findings describing

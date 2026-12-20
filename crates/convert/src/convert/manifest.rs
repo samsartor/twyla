@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use twyla_render::project::TwylaContext;
+use twyla_core::project::TwylaContext;
 use twyla_render::render::Outputs;
 
 /// Twyla's own manifest — built without touching `public/`: every output key
@@ -78,7 +78,7 @@ mod tests {
         }))
         .unwrap();
         for out in ctx.static_outputs().unwrap() {
-            all.insert_unique(out).unwrap();
+            all.insert_unique(Output::from(out)).unwrap();
         }
         let m = twyla(&Outputs { all });
 

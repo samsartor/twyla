@@ -55,8 +55,8 @@ use crate::asset::{
 };
 use crate::cache::{Cache, Loaded, SpecKey};
 use crate::document::ResolvedDocument;
-use crate::project::TwylaContext;
 use crate::render::Emit;
+use twyla_core::project::TwylaContext;
 use typst::syntax::{FileId, Source, Span};
 use typst_kit::packages::SystemPackages;
 
@@ -697,9 +697,9 @@ impl Resolver {
 
         if !self.js_groups.contains_key(&cache_key) {
             let paths: Vec<PathBuf> = members.iter().map(|(path, _, _)| path.clone()).collect();
-            let asset_ctx = self.ctx.asset_context();
+
             let mut group =
-                js::build_group(&asset_ctx, &paths, &cache_key.0.options, &self.building);
+                js::build_group(&self.ctx, &paths, &cache_key.0.options, &self.building);
             if let Ok(built) = &mut group.result {
                 built.iter_mut().for_each(|built| self.cache.absorb(built));
             }

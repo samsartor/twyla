@@ -426,7 +426,7 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
                         }
                     },
                     Output::Companion { sha256, .. } => format!("bytes {}", hex::encode(sha256)),
-                    Output::Static(_, src) => format!("static {}", rel(src)),
+                    Output::Static(file) => format!("static {}", rel(&file.path)),
                     Output::Generated { bytes, .. } => {
                         format!("generated {}", hex::encode(crate::ledger::sha256(bytes)))
                     }

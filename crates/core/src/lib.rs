@@ -4,7 +4,7 @@
 //! processors, rendering, serving, and conversion crates can depend on one
 //! common layer:
 //!
-//! - [`project`] — pure URL/output path helpers and [`project::AssetContext`].
+//! - [`project`] — project configuration, content discovery and output paths.
 //! - [`redirect`] — validated [`redirect::Redirect`] target and
 //!   [`redirect::RedirectStatus`] types.
 //! - [`emit`] — [`emit::Emit`] output payloads and atomic temp-file writing
@@ -27,3 +27,5 @@ pub mod packages;
 pub mod project;
 pub mod redirect;
 pub mod slug;
+
+pub use project::{ContentScan, StaticFile, TwylaContext};
