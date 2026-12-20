@@ -10,7 +10,7 @@
 //! - **Every file access goes through [`SandboxFs`]**, which confines reads
 //!   to the project root (anything else is `NotFound`, which the resolver
 //!   treats as "keep looking"), refuses every write, and records each read,
-//!   probe and directory listing in the dep ledger (`twyla_watch::ledger`) — so
+//!   probe and directory listing in the dep ledger (`twyla_core::ledger`) — so
 //!   editing an imported module, a `package.json` or a `tsconfig.json`, or
 //!   creating a file an import would now resolve to, invalidates the asset,
 //!   whether or not the build succeeded.
@@ -69,8 +69,8 @@ use twyla_core::asset::{
     AssetInput, Built, Companion, CompanionKind, resolve_path, ser_file_id, sha256,
 };
 use twyla_core::emit::Emit;
+use twyla_core::ledger::DepRecorder;
 use twyla_core::project::AssetContext;
-use twyla_watch::ledger::DepRecorder;
 
 /// `format`: what kind of script to produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
@@ -1097,7 +1097,7 @@ impl SandboxFs {
     }
 
     /// Record every symlink on `path` inside the root (itself and its
-    /// ancestors) as a [`DepKind::Stat`](twyla_watch::ledger::DepKind::Stat) dep.
+    /// ancestors) as a [`DepKind::Stat`](twyla_core::ledger::DepKind::Stat) dep.
     /// The resolver follows links to their canonical target and rolldown
     /// reads *that*, so the ledger's reads name the old target: without
     /// these, retargeting a link (to another in-project file, or from an

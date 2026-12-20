@@ -60,7 +60,7 @@ use sha2::{Digest, Sha256};
 use twyla_core::emit::{create_new, replace_via_temp, run_name};
 use typst::diag::SourceDiagnostic;
 
-use twyla_watch::ledger::{self, Dep, Revalidation};
+use twyla_core::ledger::{self, Dep, Revalidation};
 
 use crate::asset::{AssetSpec, Built, Companion, CompanionKind};
 use crate::render::Emit;

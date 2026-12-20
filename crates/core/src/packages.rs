@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::ledger::{self, Dep, DepRecorder};
 use comemo::Tracked;
-use twyla_watch::ledger::{self, Dep, DepRecorder};
 use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::FsRoot;
 use typst_kit::packages::{FsPackages, SystemPackages, UniversePackages};

@@ -2,8 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ledger::{DepRecorder, annotate};
 use ecow::{EcoString, eco_vec};
-use twyla_watch::ledger::{DepRecorder, annotate};
 use typst_library::diag::{SourceDiagnostic, SourceResult};
 use typst_syntax::{FileId, Span};
 

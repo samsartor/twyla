@@ -92,7 +92,7 @@ use std::hash::{Hash, Hasher};
 use comemo::Tracked;
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use iddqd::IdHashItem;
-use twyla_watch::ledger::Dep;
+use twyla_core::ledger::Dep;
 use typst::foundations::{Binding, Module, Scope, Value};
 use typst::syntax::{Source, Span};
 use typst_library::diag::{HintedStrResult, HintedString, SourceDiagnostic, SourceResult};
@@ -424,7 +424,7 @@ pub struct ResolvedAsset {
     /// Cleared with `outputs`; excluded from [`Hash`]/[`PartialEq`].
     pub output_spans: Vec<(OutputReq, Span)>,
     /// Every file the build touched, recorded at access time by the
-    /// resolver's [`DepRecorder`](twyla_watch::ledger::DepRecorder). Drives
+    /// resolver's [`DepRecorder`](twyla_core::ledger::DepRecorder). Drives
     /// revalidation and the dev server's watch set. Excluded from
     /// [`Hash`]/[`PartialEq`]: provenance, not output — a `touch` re-stamps
     /// it without changing what the asset resolves to.

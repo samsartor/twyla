@@ -1,5 +1,6 @@
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use twyla_core::fs::EntryKind;
 
 use notify::event::{DataChange, RemoveKind};
 
@@ -415,14 +416,14 @@ fn racy_rewrite_before_subscribe_is_reported() {
     // As if the compile had read `[aaa]` and a rewrite in the same tick had
     // kept the stamp.
     set.racy
-        .insert(lib.clone(), crate::ledger::sha256(b"#let x = [aaa]"));
+        .insert(lib.clone(), twyla_core::ledger::sha256(b"#let x = [aaa]"));
     let (mut w, _tx, _log) = fake();
     w.update(&set).unwrap();
     assert!(w.pending.paths.contains(&lib), "{:?}", w.pending);
 
     // The same set with the right hash re-checks clean.
     set.racy
-        .insert(lib.clone(), crate::ledger::sha256(b"#let x = [bbb]"));
+        .insert(lib.clone(), twyla_core::ledger::sha256(b"#let x = [bbb]"));
     let (mut w, _tx, _log) = fake();
     w.update(&set).unwrap();
     assert!(w.pending.is_empty(), "{:?}", w.pending);
@@ -445,7 +446,7 @@ fn polled_rewrite_with_preserved_mtime_is_detected() {
     w.update(&observed(&[&a])).unwrap();
     assert!(w.polled.contains_key(&a));
 
-    std::thread::sleep(crate::ledger::FINE_RACY_WINDOW);
+    std::thread::sleep(twyla_core::ledger::FINE_RACY_WINDOW);
     fs::write(&a, "tan").unwrap();
     set_mtime(&a, mtime);
     let mut polled = ChangedPaths::default();
@@ -620,7 +621,7 @@ fn polled_racy_same_stamp_rewrite_is_detected() {
     fs::write(&a, "$c: red;").unwrap();
     let mut set = observed(&[&a]);
     set.racy
-        .insert(a.clone(), crate::ledger::sha256(b"$c: red;"));
+        .insert(a.clone(), twyla_core::ledger::sha256(b"$c: red;"));
     let (mut w, _tx, _log) = fake_with({
         let mut f = Fake::default();
         f.refuse = vec![a.clone()];
@@ -640,7 +641,7 @@ fn polled_racy_same_stamp_rewrite_is_detected() {
     // poll stops re-hashing (no hash-every-poll forever).
     fs::write(&a, "$c: red;").unwrap();
     w.polled.insert(a.clone(), Probe::now(&a));
-    std::thread::sleep(crate::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
+    std::thread::sleep(twyla_core::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
     let mut polled = ChangedPaths::default();
     w.poll(&mut polled);
     assert!(polled.is_empty(), "{polled:?}");

@@ -20,7 +20,6 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 twyla-core.workspace = true
-twyla-watch.workspace = true
 typst-library.workspace = true
 typst-syntax.workspace = true
 

@@ -31,8 +31,8 @@ use typst_kit::fonts::FontStore;
 use typst_kit::packages::SystemPackages;
 use typst_library::Feature;
 
-use twyla_watch::ledger::{self, Dep};
-use twyla_watch::watch::{ChangedPaths, Stamp};
+use twyla_core::fs::{ChangedPaths, Stamp};
+use twyla_core::ledger::{self, Dep};
 
 use crate::asset::ResolvedAsset;
 use crate::compile::CompiledBundle;

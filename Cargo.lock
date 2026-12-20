@@ -5475,7 +5475,6 @@ dependencies = [
  "serde",
  "tempfile",
  "twyla-core",
- "twyla-watch",
  "typst-kit",
  "typst-layout",
  "typst-library",
@@ -5505,7 +5504,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "twyla-core",
- "twyla-watch",
  "typst-library",
  "typst-syntax",
 ]
@@ -5519,7 +5517,6 @@ dependencies = [
  "serde",
  "tempfile",
  "twyla-core",
- "twyla-watch",
  "typst-library",
  "typst-syntax",
 ]
@@ -5534,7 +5531,6 @@ dependencies = [
  "svgm-core",
  "tempfile",
  "twyla-core",
- "twyla-watch",
  "typst-library",
  "typst-syntax",
 ]
@@ -5550,7 +5546,6 @@ dependencies = [
  "tempfile",
  "twyla-asset-svg",
  "twyla-core",
- "twyla-watch",
  "typst",
  "typst-html",
  "typst-kit",
@@ -5591,7 +5586,7 @@ dependencies = [
  "hex",
  "serde",
  "sha2",
- "twyla-watch",
+ "tempfile",
  "typst-kit",
  "typst-library",
  "typst-syntax",
@@ -5632,7 +5627,6 @@ dependencies = [
  "twyla-asset-typst",
  "twyla-core",
  "twyla-html",
- "twyla-watch",
  "typst",
  "typst-bundle",
  "typst-eval",
@@ -5666,9 +5660,8 @@ name = "twyla-watch"
 version = "0.1.0"
 dependencies = [
  "notify",
- "serde",
- "sha2",
  "tempfile",
+ "twyla-core",
 ]
 
 [[package]]

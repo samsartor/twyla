@@ -1,6 +1,6 @@
 //! The shared resolver: one place that owns every built asset and discovered
 //! document for a compile, plus each asset's dependency
-//! [ledger](twyla_watch::ledger)
+//! [ledger](twyla_core::ledger)
 //! entries, which drive source-change revalidation and the dev server's watch
 //! set.
 //!
@@ -47,7 +47,7 @@ use iddqd::IdHashMap;
 use typst::World;
 use typst::diag::{SourceDiagnostic, SourceResult};
 
-use twyla_watch::ledger::{self, Dep, DepRecorder, Revalidation};
+use twyla_core::ledger::{self, Dep, DepRecorder, Revalidation};
 
 use crate::asset::{
     AssetReq, AssetSpec, Built, Companion, CompanionKind, JsSpec, OutputReq, Resolution,

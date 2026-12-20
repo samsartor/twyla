@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use twyla_watch::watch::{EntryKind, Stamp};
+use twyla_core::fs::{EntryKind, Stamp};
 
 pub use twyla_core::project::{
     AssetContext, asset_url, build_document_url, default_asset_output, path_key, present_output,

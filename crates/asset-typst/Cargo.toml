@@ -10,7 +10,6 @@ serde.workspace = true
 serde_json.workspace = true
 twyla-asset-svg.workspace = true
 twyla-core.workspace = true
-twyla-watch.workspace = true
 typst.workspace = true
 typst-html.workspace = true
 typst-kit = { workspace = true, features = ["system-packages"] }

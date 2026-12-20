@@ -13,7 +13,8 @@ use notify::{Event, EventKind};
 use twyla::ledger::FINE_RACY_WINDOW;
 use twyla::project::TwylaContext;
 use twyla::session::DevSession;
-use twyla::watch::{Backend, ChangedPaths, Stamp, Watcher};
+use twyla::watch::{Backend, Watcher};
+use twyla_core::fs::{ChangedPaths, Stamp};
 
 #[derive(Default)]
 struct Fake {

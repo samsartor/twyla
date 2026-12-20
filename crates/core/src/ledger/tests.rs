@@ -53,7 +53,7 @@ fn read_records_stamp_and_hash_and_failures() {
     assert_eq!(
         deps[3].stamp,
         Stamp::Exists {
-            kind: crate::watch::EntryKind::Dir
+            kind: crate::fs::EntryKind::Dir
         }
     );
 }
@@ -298,7 +298,7 @@ fn dir_probe_does_not_list() {
     assert_eq!(
         deps[0].stamp,
         Stamp::Exists {
-            kind: crate::watch::EntryKind::Dir
+            kind: crate::fs::EntryKind::Dir
         }
     );
     std::fs::write(dir.path().join("new"), "").unwrap();
@@ -325,7 +325,7 @@ fn probe_tells_fifo_from_regular_file() {
     assert_eq!(
         deps[0].stamp,
         Stamp::Exists {
-            kind: crate::watch::EntryKind::Other
+            kind: crate::fs::EntryKind::Other
         }
     );
     let mut reads = 0;

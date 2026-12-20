@@ -9,7 +9,6 @@ ecow.workspace = true
 image.workspace = true
 serde.workspace = true
 twyla-core.workspace = true
-twyla-watch.workspace = true
 typst-kit = { workspace = true, features = ["system-packages"] }
 typst-layout.workspace = true
 typst-library.workspace = true

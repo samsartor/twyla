@@ -16,7 +16,7 @@ use std::path::Path;
 use ecow::{eco_format, eco_vec};
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
-use twyla_watch::ledger::DepRecorder;
+use twyla_core::ledger::DepRecorder;
 use typst_library::diag::{SourceDiagnostic, SourceResult};
 use typst_library::foundations::{AutoValue, Bytes, Cast, cast};
 use typst_syntax::Span;

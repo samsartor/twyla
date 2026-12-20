@@ -18,6 +18,7 @@ pub mod build;
 
 pub use twyla_convert as convert;
 pub use twyla_convert::import;
+pub use twyla_core::ledger;
 pub use twyla_core::slug;
 pub use twyla_html as html;
 pub use twyla_html::diff;
@@ -27,7 +28,7 @@ pub use twyla_render::{
 };
 pub use twyla_serve as serve;
 pub use twyla_serve::session;
-pub use twyla_watch::{ledger, watch};
+pub use twyla_watch as watch;
 
 #[cfg(test)]
 mod invariants;

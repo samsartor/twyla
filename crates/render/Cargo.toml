@@ -26,7 +26,6 @@ twyla-asset-svg.workspace = true
 twyla-asset-typst.workspace = true
 twyla-core.workspace = true
 twyla-html.workspace = true
-twyla-watch.workspace = true
 typst.workspace = true
 typst-bundle.workspace = true
 typst-eval.workspace = true

@@ -32,7 +32,7 @@ use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
 
-use crate::watch::Stamp;
+use crate::fs::Stamp;
 
 /// How a build touched a path. Decides what [`revalidate`] compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -270,7 +270,7 @@ pub fn observe_dir(path: &Path) -> (Dep, io::Result<Vec<OsString>>) {
     // For a failed listing, the baseline is what was there *before* (one
     // stat, no listing), as for a failed read.
     let before = fs::metadata(&path);
-    let result = crate::watch::read_dir_entries(&path);
+    let result = crate::fs::read_dir_entries(&path);
     let (stamp, error) = match &result {
         Ok(entries) => (Stamp::dir_listing(entries.clone()), None),
         Err(err) => {

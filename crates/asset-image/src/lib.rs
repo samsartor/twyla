@@ -27,7 +27,7 @@ use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat};
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
-use twyla_watch::ledger::DepRecorder;
+use twyla_core::ledger::DepRecorder;
 use typst_kit::packages::SystemPackages;
 use typst_layout::Page;
 use typst_library::World;

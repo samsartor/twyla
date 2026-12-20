@@ -18,7 +18,7 @@
 //!   → [`Watcher::wait`] for changed paths → [`DevSession::rebuild`] (reset
 //!   FileStore, age comemo, scan `content/` + `static/` once, compile, collect
 //!   the next watch set) → publish → notify browsers. Mirrors typst's own
-//!   `typst watch` loop; see [`twyla_watch::watch`] for how the watcher closes the
+//!   `typst watch` loop; see [`twyla_watch`] for how the watcher closes the
 //!   gap between a compile reading a file and the file being subscribed.
 //! - `static/` is part of the same loop: its directories are in the watch set
 //!   (each non-recursively, like `content/`'s), and a static change rebuilds
@@ -50,10 +50,11 @@ use std::time::{Duration, Instant};
 
 use indicatif::MultiProgress;
 use owo_colors::{AnsiColors, OwoColorize, Stream, Style};
+use twyla_core::fs::{ChangedPaths, WatchSet};
 use twyla_render::progress;
 use twyla_render::project::TwylaContext;
 use twyla_render::render::{Emit, Output, Outputs, RenderError};
-use twyla_watch::watch::{ChangedPaths, WatchSet, Watcher};
+use twyla_watch::Watcher;
 
 use crate::session::{DevSession, Rebuild};
 

@@ -14,12 +14,12 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use twyla_core::fs::ChangedPaths;
+pub use twyla_core::fs::{Stamp, WatchSet};
+use twyla_core::ledger::Dep;
 use twyla_render::project::{ContentScan, TwylaContext};
 use twyla_render::render::{Outputs, RenderError, RenderErrorKind, RenderWorld, plain_err};
 use twyla_render::resolver::Resolver;
-use twyla_watch::ledger::Dep;
-use twyla_watch::watch::ChangedPaths;
-pub use twyla_watch::watch::{Stamp, WatchSet};
 
 /// Persistent compile state for `twyla serve`. See the module docs.
 pub struct DevSession {
@@ -595,7 +595,7 @@ mod tests {
     /// window: setting an mtime moves the ctime, which can't be set back, so
     /// tests asserting "no content reads" wait it out instead.
     fn settle_ctime() {
-        std::thread::sleep(twyla_watch::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
+        std::thread::sleep(twyla_core::ledger::FINE_RACY_WINDOW + Duration::from_millis(10));
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {

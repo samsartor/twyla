@@ -9,7 +9,6 @@ hex.workspace = true
 serde.workspace = true
 svgm-core.workspace = true
 twyla-core.workspace = true
-twyla-watch.workspace = true
 typst-library.workspace = true
 typst-syntax.workspace = true
 

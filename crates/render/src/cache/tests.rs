@@ -177,7 +177,7 @@ fn inline_content_is_an_unstable_placeholder() {
 // ---------------------------------------------------------------------------
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
-    twyla_watch::ledger::sha256(bytes)
+    twyla_core::ledger::sha256(bytes)
 }
 
 #[test]
@@ -274,7 +274,7 @@ fn resolved_assets_hold_no_bytes() {
     };
     assert!(path.starts_with(&ctx.cache_dir));
     assert_eq!(
-        twyla_watch::ledger::sha256(&std::fs::read(path).unwrap()),
+        twyla_core::ledger::sha256(&std::fs::read(path).unwrap()),
         asset.built.sha256
     );
 }
