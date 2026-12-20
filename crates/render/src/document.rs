@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 use typst::diag::{At as _, SourceDiagnostic, SourceResult};
 use typst::engine::Engine;
 use typst::foundations::{
-    Array, AutoValue, Binding, Content, Context, Datetime, Dict, Func, IntoValue as _,
-    NativeElement as _, Packed, Scope, ShowFn, Smart, Str, StyleChain, Value, cast, elem, func,
-    scope,
+    Args, Array, AutoValue, Binding, Construct, Content, Context, Datetime, Dict, Func,
+    IntoValue as _, NativeElement as _, Packed, Scope, Settable, ShowFn, Smart, Str, StyleChain,
+    Value, cast, elem, func, scope,
 };
 use typst::introspection::{History, Introspect, Introspector, Location};
 use typst::syntax::{FileId, Span};
@@ -178,7 +178,7 @@ impl Hasher for Sha256Hasher {
 ///     )[Hello from a page within a page!].url(),
 /// )[This is a link to a page within a page]
 /// ```
-#[elem(scope, name = "document")]
+#[elem(scope, name = "document", Construct)]
 pub struct TwylaDocument {
     /// Where to write the document, as a bundle output path — e.g.
     /// `"foo/index.html"` for a page called "foo", or `"foo.html"`. Can be used
@@ -209,15 +209,19 @@ pub struct TwylaDocument {
     pub description: Option<Content>,
 
     /// What kind of page this is, e.g. `"post"` or `"page"` — used to group
-    /// pages in listings and feeds, and to pick the `{kind}-template` a
-    /// `convert` draft shows. If `auto`, defaults from the source filename:
+    /// pages in listings and feeds, and to dispatch the matching
+    /// `{kind}-template(body)` export from the active template (`templates/lib.typ`
+    /// or `--template`). If no `{kind}-template` export exists, the page renders
+    /// unchanged (there is no fallback to `page-template`, so choosing a custom
+    /// kind opts a page out of automatic wrapping). If `auto`, defaults from the
+    /// source filename (or `"page"` for an inline `document(..)`):
     ///
     /// #table(
     ///   columns: 2,
     ///   table.header[Kind][Default for],
     ///   [`"root"`], [`content/main.typ` — the site index],
     ///   [`"dir"`], [`content/<dir>/main.typ` — a section index],
-    ///   [`"page"`], [any other file],
+    ///   [`"page"`], [any other file or inline `document(..)`],
     /// )
     pub kind: Smart<EcoString>,
 
@@ -275,7 +279,7 @@ pub struct TwylaDocument {
     /// ```
     pub redirect: Option<Redirect>,
 
-    /// The HTTP status of a [`redirect`]($document.redirect): `302` (temporary,
+    /// The HTTP status of a `redirect`: `302` (temporary,
     /// the default), `301` (permanent), `307` or `308` (the method-preserving
     /// variants). Has no effect unless `redirect` is set.
     #[default(RedirectStatus(302))]
@@ -288,6 +292,44 @@ pub struct TwylaDocument {
     /// settable), so the set-rule-only metadata-carrier use is unaffected.
     #[required]
     pub body: Content,
+}
+
+impl Construct for TwylaDocument {
+    /// Construct an inline `#document(..)[body]` element.
+    ///
+    /// Pins an omitted `kind:` to `auto` right at construction so Typst's
+    /// `elem.materialize(styles)` never overwrites it with the enclosing page's
+    /// `metadata_styles` `kind` (for example, `"root"` on `content/main.typ`).
+    /// Inline documents therefore default to `"page"` unless `kind:` is passed
+    /// explicitly, while `#context document.kind` still reads the enclosing
+    /// page's resolved kind off the style chain.
+    fn construct(_engine: &mut Engine, args: &mut Args) -> SourceResult<Content> {
+        let output = args.named::<DocumentOutput>("output")?;
+        let title = args.named::<Option<Content>>("title")?;
+        let date = args.named::<Option<Datetime>>("date")?;
+        let description = args.named::<Option<Content>>("description")?;
+        let kind = Some(
+            args.named::<Smart<EcoString>>("kind")?
+                .unwrap_or(Smart::Auto),
+        );
+        let extra = args.named::<Value>("extra")?;
+        let draft = args.named::<bool>("draft")?;
+        let redirect = args.named::<Option<Redirect>>("redirect")?;
+        let redirect_status = args.named::<RedirectStatus>("redirect-status")?;
+        let body = args.expect::<Content>("body")?;
+        Ok(Content::new(Self {
+            output: Settable::from(output),
+            title: Settable::from(title),
+            date: Settable::from(date),
+            description: Settable::from(description),
+            kind: Settable::from(kind),
+            extra: Settable::from(extra),
+            draft: Settable::from(draft),
+            redirect: Settable::from(redirect),
+            redirect_status: Settable::from(redirect_status),
+            body,
+        }))
+    }
 }
 
 #[scope]
@@ -346,9 +388,12 @@ pub fn request(
         title: elem.title.get_cloned(styles),
         date: elem.date.get_cloned(styles),
         description: elem.description.get_cloned(styles),
+        // Resolve inline `kind` from the element itself rather than the
+        // enclosing page's `metadata_styles` chain so an inline `document(..)`
+        // declared on `content/main.typ` defaults to `"page"`, not `"root"`.
         kind: elem
             .kind
-            .get_cloned(styles)
+            .get_cloned(StyleChain::default())
             .custom()
             .unwrap_or_else(|| EcoString::from("page")),
         extra: elem.extra.get_cloned(styles),
@@ -584,7 +629,7 @@ impl Introspect for DocumentsArrayIntrospect {
 /// Returns an array with one dictionary per page, each carrying that page's
 /// `url` plus the metadata it set via `#set document(..)`:
 /// `url`, `title`, `date`, `description`, `kind`, `draft`, `extra`,
-/// `redirect` (the [`redirect`]($document.redirect) target, or `none`), and
+/// `redirect` (the `redirect` target, or `none`), and
 /// `redirect-status`.
 /// Access fields with ordinary dot syntax, e.g. `doc.title`.
 ///

@@ -919,10 +919,13 @@ mod tests {
             VirtualPath::new("content/main.typ").unwrap(),
         ));
         let mut resolver = Resolver::new(&ctx);
+        let empty_template =
+            typst::foundations::Module::new("template", typst::foundations::Scope::new());
         for round in 0..2 {
             let warned = crate::compile::compile_bundle(
                 &ctx,
                 &world,
+                &empty_template,
                 &[main],
                 &mut resolver,
                 &crate::progress::hidden(),
@@ -1007,9 +1010,12 @@ mod tests {
         ]);
         let world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
+        let empty_template =
+            typst::foundations::Module::new("template", typst::foundations::Scope::new());
         let warned = crate::compile::compile_bundle(
             &ctx,
             &world,
+            &empty_template,
             &[page_id("content/main.typ")],
             &mut resolver,
             &crate::progress::hidden(),
@@ -1037,10 +1043,13 @@ mod tests {
         let main = page_id("content/main.typ");
         let mut world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
+        let empty_template =
+            typst::foundations::Module::new("template", typst::foundations::Scope::new());
         let error_line = |world: &RenderWorld, resolver: &mut Resolver| {
             let warned = crate::compile::compile_bundle(
                 &ctx,
                 world,
+                &empty_template,
                 &[main],
                 resolver,
                 &crate::progress::hidden(),
@@ -1085,10 +1094,13 @@ mod tests {
         ]);
         let world = RenderWorld::new(&ctx).unwrap();
         let mut resolver = Resolver::new(&ctx);
+        let empty_template =
+            typst::foundations::Module::new("template", typst::foundations::Scope::new());
         for round in 0..2 {
             let warned = crate::compile::compile_bundle(
                 &ctx,
                 &world,
+                &empty_template,
                 &[page_id("content/main.typ")],
                 &mut resolver,
                 &crate::progress::hidden(),

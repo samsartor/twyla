@@ -348,9 +348,12 @@ mod restart {
         resolver.stats = Default::default();
         let world = RenderWorld::new(ctx).unwrap();
         let main = super::project("content/main.typ");
+        let empty_template =
+            typst::foundations::Module::new("template", typst::foundations::Scope::new());
         let warned = crate::compile::compile_bundle(
             ctx,
             &world,
+            &empty_template,
             &[main],
             resolver,
             &crate::progress::hidden(),

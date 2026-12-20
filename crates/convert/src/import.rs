@@ -8,7 +8,8 @@
 //! Output is a `.typ` draft the porter cleans up by hand — scaffolding, not a
 //! maintained md↔typ sync. Coverage targets the personal-site corpus:
 //!
-//! - TOML frontmatter (`+++ … +++`) → `#set document(..)` + `{kind}-template`.
+//! - TOML frontmatter (`+++ … +++`) → `#set document(..)` (templates are
+//!   applied automatically from the active template's `{kind}-template`).
 //! - Headings (with a `<slug>` label), paragraphs, blockquotes, rules,
 //!   ordered/unordered lists, fenced/inline code, emphasis, strong,
 //!   strikethrough, soft/hard breaks.
@@ -38,14 +39,15 @@ use twyla_html as html;
 
 /// Convert a zola markdown source into a typst draft.
 ///
-/// `kind` selects the `{kind}-template` the draft shows (e.g. `page`, `dir`,
-/// `root` — see [`TwylaContext::default_kind`](twyla_core::project::TwylaContext::default_kind)).
+/// `kind` is retained for signature compatibility (automatic `{kind}-template`
+/// dispatch now uses the page's resolved kind without emitting a manual
+/// `#show: {kind}-template` or `#import "/templates/lib.typ": *`).
 /// `output` is an optional explicit output path: when zola's route diverges
 /// from twyla's filename-derived default (e.g. an underscore that zola
 /// slugifies to a hyphen), the convert harness passes it through so the draft
 /// carries `#set document(output: ..)`. Pass `None` for the standalone
-/// `twyla import` primitive.
-pub fn import_md(input: &str, kind: &str, output: Option<&str>) -> Result<String, String> {
+/// `twyla md2typ` primitive.
+pub fn import_md(input: &str, _kind: &str, output: Option<&str>) -> Result<String, String> {
     let (fm_text, body) = split_frontmatter(input)?;
     let meta = parse_frontmatter(fm_text)?;
     // Zola's `<!-- more -->` marks the end of the summary: render the markdown
@@ -58,7 +60,6 @@ pub fn import_md(input: &str, kind: &str, output: Option<&str>) -> Result<String
         &meta,
         &ir::render(&blocks),
         summary.as_deref(),
-        kind,
         output,
     ))
 }
@@ -70,7 +71,7 @@ pub fn import_md(input: &str, kind: &str, output: Option<&str>) -> Result<String
 /// links so they don't conflict with identically-named headings in other pages.
 pub fn import_hugo_md(
     input: &str,
-    kind: &str,
+    _kind: &str,
     output: Option<&str>,
     route: &str,
     base_url: Option<&str>,
@@ -91,7 +92,6 @@ pub fn import_hugo_md(
         &meta,
         &ir::render_hugo(&blocks, &prefix, base_url),
         summary.as_deref(),
-        kind,
         output,
     ))
 }
@@ -1297,23 +1297,16 @@ fn parse_html_tag(raw: &str) -> HtmlTag {
 
 // ---- assembly ------------------------------------------------------------
 
-fn assemble(
-    meta: &Meta,
-    body: &str,
-    summary: Option<&str>,
-    kind: &str,
-    output: Option<&str>,
-) -> String {
+fn assemble(meta: &Meta, body: &str, summary: Option<&str>, output: Option<&str>) -> String {
     let esc = ir::escape_typst_string;
     let mut out = String::new();
     writeln!(out, "// twyla-convert draft. Manual cleanup expected!").unwrap();
     writeln!(out, "// Inspect any TODO markers below").unwrap();
     writeln!(out).unwrap();
-    writeln!(out, "#import \"/templates/lib.typ\": *").unwrap();
-    writeln!(out).unwrap();
 
     // Page metadata lives on the document, where twyla harvests it for
-    // listings/feeds and the template reads it via `#context document.*`.
+    // listings/feeds, dispatches `{kind}-template` automatically, and exposes
+    // it to templates via `#context document.*`.
     writeln!(out, "#set document(").unwrap();
     writeln!(out, "  title: \"{}\",", esc(&meta.title)).unwrap();
     // A `<!-- more -->` summary (rendered typst content) wins over a frontmatter
@@ -1350,7 +1343,6 @@ fn assemble(
         writeln!(out, "  extra: {extra},").unwrap();
     }
     writeln!(out, ")").unwrap();
-    writeln!(out, "#show: {kind}-template").unwrap();
     writeln!(out).unwrap();
     out.push_str(body);
     out

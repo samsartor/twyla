@@ -1,6 +1,8 @@
-// Theme entry point. Pages do `#import "/templates/lib.typ": *` and get the
-// page templates plus the reference-rendering helpers. The shells compose the
-// chrome from `theme.typ` and the reference rendering from `components.typ`.
+// Theme entry point. Automatically loaded by twyla (`templates/lib.typ`) and
+// exposed to pages as the global `template` module. Exports `root-template`
+// and `page-template`; `dir-template` is intentionally omitted so
+// `content/reference/main.typ` (default kind `"dir"`) can compose `page-shell`
+// directly with its custom sidebar without double-wrapping.
 
 #import "@preview/frame-it:2.0.0": *
 
@@ -45,5 +47,7 @@
   })
 })
 
-// Default template: `#show: page-template` wraps a normal page.
+// Automatic templates: `root-template` wraps `content/main.typ`, and
+// `page-template` wraps ordinary leaf pages.
+#let root-template(body) = page-shell(body)
 #let page-template(body) = page-shell(body)

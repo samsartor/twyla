@@ -17,6 +17,7 @@ use ecow::{eco_format, eco_vec};
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
 use twyla_core::ledger::DepRecorder;
+use twyla_core::template::{FileRoots, is_template_vpath};
 use typst_library::diag::{SourceDiagnostic, SourceResult};
 use typst_library::foundations::{AutoValue, Bytes, Cast, cast};
 use typst_syntax::Span;
@@ -69,13 +70,24 @@ pub struct SassSpec {
     pub minify: bool,
 }
 
-pub fn build(spec: &SassSpec, root: &Path, span: Span, rec: &DepRecorder) -> SourceResult<Built> {
+pub fn build(
+    spec: &SassSpec,
+    roots: FileRoots<'_>,
+    span: Span,
+    rec: &DepRecorder,
+) -> SourceResult<Built> {
     let style = if spec.minify {
         grass::OutputStyle::Compressed
     } else {
         grass::OutputStyle::Expanded
     };
-    let fs = RecordingFs { rec };
+    let in_template =
+        matches!(&spec.source, AssetSource::File(file) if is_template_vpath(file.vpath()));
+    let fs = RecordingFs {
+        rec,
+        roots,
+        in_template,
+    };
     let options = grass::Options::default().style(style).fs(&fs);
     let sass_err =
         |e: Box<grass::Error>| eco_vec![SourceDiagnostic::error(span, eco_format!("sass: {e}"))];
@@ -85,7 +97,9 @@ pub fn build(spec: &SassSpec, root: &Path, span: Span, rec: &DepRecorder) -> Sou
         // recording fs like every import. Relative imports resolve against
         // the entry's directory; it's also the load path.
         AssetSource::File(file) => {
-            let path = root.join(file.vpath().get_without_slash());
+            let path = roots.resolve_tracked(*file, rec).map_err(|err| {
+                eco_vec![SourceDiagnostic::error(span, eco_format!("sass: {err}"))]
+            })?;
             let stem = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
             let detected = match path.extension().and_then(|e| e.to_str()) {
                 Some("sass") => Syntax::Sass,
@@ -116,7 +130,7 @@ pub fn build(spec: &SassSpec, root: &Path, span: Span, rec: &DepRecorder) -> Sou
                     )]
                 })?
                 .to_owned();
-            let options = options.input_syntax(syntax).load_path(root);
+            let options = options.input_syntax(syntax).load_path(roots.project);
             (None, grass::from_string(src, &options).map_err(sass_err)?)
         }
     };
@@ -150,18 +164,52 @@ fn to_grass_syntax(value: Syntax) -> grass::InputSyntax {
 #[derive(Debug)]
 struct RecordingFs<'a> {
     rec: &'a DepRecorder,
+    roots: FileRoots<'a>,
+    in_template: bool,
+}
+
+impl RecordingFs<'_> {
+    fn allowed(&self, path: &Path) -> bool {
+        if self.roots.is_confined_path(path, self.in_template) {
+            return true;
+        }
+        if self.in_template
+            && self
+                .roots
+                .template
+                .is_some_and(|root| path.starts_with(root))
+            && !path
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            self.rec.stat(path);
+        }
+        false
+    }
 }
 
 impl grass::Fs for RecordingFs<'_> {
     fn is_dir(&self, path: &Path) -> bool {
+        if !self.allowed(path) {
+            return false;
+        }
         self.rec.is_dir(path)
     }
 
     fn is_file(&self, path: &Path) -> bool {
+        if !self.allowed(path) {
+            return false;
+        }
         self.rec.is_file(path)
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if !self.allowed(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "path escapes allowed root",
+            ));
+        }
         self.rec.read(path)
     }
 }
@@ -206,7 +254,7 @@ mod tests {
                 format: Format::Auto,
                 minify: true,
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
         )
@@ -232,7 +280,7 @@ mod tests {
                 format: Format::Auto,
                 minify: false,
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
         )
@@ -251,7 +299,7 @@ mod tests {
                 format: Format::Auto,
                 minify: true,
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
         )
@@ -271,7 +319,7 @@ mod tests {
                 format: Format::Explicit(Syntax::Scss),
                 minify: true,
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
         )

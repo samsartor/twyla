@@ -1,6 +1,3 @@
-#import "../templates/lib.typ": page-template, hero
-#show: page-template
-
-#hero
+#template.hero
 
 #include "_intro.typ"

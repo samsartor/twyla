@@ -49,6 +49,10 @@ pub struct TwylaContext {
     pub package_dir: Option<PathBuf>,
     /// The on-disk asset cache: `<root>/.twyla/cache` by default.
     pub cache_dir: PathBuf,
+    /// Explicit template directory (`--template <source>`), canonicalized.
+    /// `None` selects `<root>/templates` implicitly when `templates/lib.typ`
+    /// exists (and falls back to an empty `template` module otherwise).
+    pub template: Option<PathBuf>,
 }
 
 impl TwylaContext {
@@ -69,6 +73,7 @@ impl TwylaContext {
             reflect: false,
             test_examples: false,
             package_dir: None,
+            template: None,
         })
     }
 
@@ -86,6 +91,7 @@ impl TwylaContext {
             reflect: false,
             test_examples: false,
             package_dir: None,
+            template: None,
         }
     }
 
@@ -98,6 +104,23 @@ impl TwylaContext {
     /// served as-is by the dev server.
     pub fn static_dir(&self) -> PathBuf {
         self.root.join("static")
+    }
+
+    /// `<root>/templates/` — the implicit project template directory.
+    pub fn templates_dir(&self) -> PathBuf {
+        self.root.join("templates")
+    }
+
+    /// `<root>/.twyla/templates/` — cached shallow checkouts of remote Git
+    /// templates.
+    pub fn templates_cache_dir(&self) -> PathBuf {
+        self.root.join(".twyla").join("templates")
+    }
+
+    /// The project and optional external template roots used to map Typst
+    /// `VirtualRoot::Project` paths onto the filesystem.
+    pub fn file_roots(&self) -> crate::template::FileRoots<'_> {
+        crate::template::FileRoots::new(&self.root, self.template.as_deref())
     }
 
     /// Default output directory for `twyla build`. `<root>/public/`,
@@ -313,8 +336,7 @@ impl TwylaContext {
     }
 
     /// The default `kind` for a page, used when it doesn't set `document.kind`.
-    /// Drives both the harvested metadata and the `convert` draft's
-    /// `{kind}-template` import.
+    /// Drives automatic `{kind}-template` dispatch and harvested metadata.
     ///
     /// Keyed on the *source* path (root- or content-relative `.typ`), because
     /// the discriminator is the filename — `main.typ` is a directory index, a

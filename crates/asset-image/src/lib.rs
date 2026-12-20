@@ -16,18 +16,17 @@
 //! goes through libwebp (the `webp` crate), because `image`'s pure-Rust WebP
 //! encoder is lossless-only and lossless WebP defeats the point for photos.
 
-use std::io::Cursor;
-use std::path::Path;
-
 use comemo::{Track, Tracked};
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat};
+use std::io::Cursor;
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
 use twyla_core::ledger::DepRecorder;
+use twyla_core::template::FileRoots;
 use typst_kit::packages::SystemPackages;
 use typst_layout::Page;
 use typst_library::World;
@@ -207,7 +206,7 @@ fn output_format_from_detected(format: ImageFormat) -> Option<OutputFormat> {
 pub fn build(
     world: Tracked<dyn World + '_>,
     spec: &ImageSpec,
-    root: &Path,
+    roots: FileRoots<'_>,
     packages: &SystemPackages,
     span: Span,
     rec: &DepRecorder,
@@ -227,7 +226,9 @@ pub fn build(
     // bytes directly.
     let (stem, bytes) = match source {
         AssetSource::File(file) => {
-            let on_disk = root.join(file.vpath().get_without_slash());
+            let on_disk = roots
+                .resolve_tracked(*file, rec)
+                .map_err(|err| err_at(span, err))?;
             let bytes = rec.read(&on_disk).map_err(|err| err_at(span, err))?;
             let stem = on_disk
                 .file_stem()
@@ -284,7 +285,7 @@ pub fn build(
                     bytes,
                 };
                 let img = rasterize(
-                    vector, width, height, fit, opaque, world, root, packages, span, rec,
+                    vector, width, height, fit, opaque, world, roots, packages, span, rec,
                 )?;
                 (img, out_format)
             }
@@ -375,7 +376,7 @@ fn rasterize(
     fit: Fit,
     opaque: bool,
     world: Tracked<dyn World + '_>,
-    root: &Path,
+    roots: FileRoots<'_>,
     packages: &SystemPackages,
     span: Span,
     rec: &DepRecorder,
@@ -394,7 +395,7 @@ fn rasterize(
             let families: Vec<&str> = families(StyleChain::new(&library.styles))
                 .map(|family| family.as_str())
                 .collect();
-            let files = twyla_core::packages::file_world(world, root, packages, rec);
+            let files = twyla_core::packages::file_world(world, roots, packages, rec);
             let files: &dyn World = &files;
             let svg = SvgImage::with_fonts_images(data, files.track(), &families, file)
                 .within(&loaded)?;

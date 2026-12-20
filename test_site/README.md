@@ -8,14 +8,18 @@ aren't hardcoded to one site.
 
 What each page exercises:
 
-- `content/main.typ` — home page; cross-document post enumeration via
-  `query(<twyla-post>)`.
-- `content/hello.typ` — headings + auto-slug ids, an intra-document
-  anchor link (label → fragment-only href), lists, fenced code.
-- `content/diagram-demo.typ` — `read()` of a colocated asset spliced
-  through the `raw-html` builtin.
-- `content/_draft.typ` — underscore-prefixed; must be skipped by the
-  scanner (no `/draft/` route).
+- `templates/lib.typ` — automatic template entry point exporting
+  `root-template`, `post-template`, and shared helpers via the global
+  `template` module.
+- `content/main.typ` — home page (default kind `root`); cross-document post
+  enumeration via `documents()` and `#import template: post-list`.
+- `content/hello.typ` — `kind: "post"` wrapped automatically by
+  `post-template`; headings + auto-slug ids, an intra-document anchor link
+  (label → fragment-only href), lists, fenced code.
+- `content/diagram-demo.typ` — `read()` of a colocated asset spliced through
+  `#template.inline-svg(...)` and the `raw-html` builtin.
+- `content/_picture.typ` — underscore-prefixed; must be skipped by the
+  scanner.
 - `static/style.css` — verbatim static-file copy.
 
 Run with `cargo test`. Pages whose features twyla doesn't implement yet

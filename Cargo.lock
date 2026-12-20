@@ -5583,6 +5583,7 @@ dependencies = [
  "ecow",
  "hex",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "typst-kit",

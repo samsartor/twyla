@@ -1,4 +1,4 @@
-#import "/templates/lib.typ": *
+#import template: page-shell, reference-toc, reference-body
 #set document(
   title: "Reference",
   description: "The functions and types Twyla adds to Typst's standard library.",

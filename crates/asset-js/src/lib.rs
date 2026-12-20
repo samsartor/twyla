@@ -71,6 +71,7 @@ use twyla_core::asset::{
 use twyla_core::emit::Emit;
 use twyla_core::ledger::DepRecorder;
 use twyla_core::project::TwylaContext;
+use twyla_core::template::{TEMPLATE_VIRTUAL_PREFIX, resolve_confined, strip_template_prefix};
 
 /// `format`: what kind of script to produce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
@@ -335,7 +336,7 @@ pub fn build_group(
         into: rec,
         from: Arc::clone(&local),
     };
-    let fs = SandboxFs::new(root.to_path_buf(), local);
+    let fs = SandboxFs::new(root.to_path_buf(), ctx.template.clone(), local);
     let resolver = new_resolver(root, options, fs.clone());
     let mut warnings = Vec::new();
     let mut rolldown_builds = 0;
@@ -1062,6 +1063,7 @@ impl Drop for Absorb<'_> {
 #[derive(Clone, Debug)]
 struct SandboxFs {
     root: PathBuf,
+    template_root: Option<PathBuf>,
     rec: Arc<DepRecorder>,
     /// For the operations [`DepRecorder`] has no equivalent of
     /// (`symlink_metadata`, `read_link`, `canonicalize`), done after the
@@ -1070,24 +1072,41 @@ struct SandboxFs {
 }
 
 impl SandboxFs {
-    fn new(root: PathBuf, rec: Arc<DepRecorder>) -> Self {
+    fn new(root: PathBuf, template_root: Option<PathBuf>, rec: Arc<DepRecorder>) -> Self {
         Self {
             root,
+            template_root,
             rec,
             os: <OsFileSystem as OxcFileSystem>::new(false),
         }
+    }
+
+    /// Which allowed root governs `path` lexically: `template_root` is checked
+    /// first (so a remote checkout under `<root>/.twyla/templates/<key>/repo`
+    /// stays confined to its own template root rather than escaping into
+    /// `.twyla/` or the project via a symlink).
+    fn governing_root(&self, path: &Path) -> Option<&Path> {
+        if let Some(tr) = self.template_root.as_deref()
+            && path.starts_with(tr)
+        {
+            return Some(tr);
+        }
+        if path.starts_with(&self.root) {
+            return Some(&self.root);
+        }
+        None
     }
 
     /// Admit `path` (returning it lexically normalized) or refuse it with
     /// `NotFound`. See the type docs.
     fn admit(&self, path: &Path) -> io::Result<PathBuf> {
         let path = normalize(path);
-        if !path.starts_with(&self.root) {
+        let Some(allowed_root) = self.governing_root(&path) else {
             return Err(outside());
-        }
+        };
         match std::fs::canonicalize(&path) {
-            Ok(real) if !real.starts_with(&self.root) => {
-                self.record_links(&path);
+            Ok(real) if !real.starts_with(allowed_root) => {
+                self.record_links(&path, allowed_root);
                 Err(outside())
             }
             // Missing paths are admitted: the access itself reports (and
@@ -1096,16 +1115,16 @@ impl SandboxFs {
         }
     }
 
-    /// Record every symlink on `path` inside the root (itself and its
+    /// Record every symlink on `path` inside `allowed_root` (itself and its
     /// ancestors) as a [`DepKind::Stat`](twyla_core::ledger::DepKind::Stat) dep.
     /// The resolver follows links to their canonical target and rolldown
     /// reads *that*, so the ledger's reads name the old target: without
     /// these, retargeting a link (to another in-project file, or from an
     /// escaping target to a valid one) would leave the stale bundle — or the
     /// stale failure — cached.
-    fn record_links(&self, path: &Path) {
+    fn record_links(&self, path: &Path, allowed_root: &Path) {
         for ancestor in path.ancestors() {
-            if ancestor == self.root || !ancestor.starts_with(&self.root) {
+            if ancestor == allowed_root || !ancestor.starts_with(allowed_root) {
                 break;
             }
             if std::fs::symlink_metadata(ancestor).is_ok_and(|m| m.is_symlink()) {
@@ -1178,20 +1197,26 @@ impl OxcFileSystem for SandboxFs {
     fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
         let path = self.admit(path)?;
         self.rec.metadata(&path);
-        self.record_links(&path);
+        if let Some(root) = self.governing_root(&path) {
+            self.record_links(&path, root);
+        }
         self.os.symlink_metadata(&path)
     }
 
     fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
         let path = self.admit(path)?;
         self.rec.metadata(&path);
-        self.record_links(&path);
+        if let Some(root) = self.governing_root(&path) {
+            self.record_links(&path, root);
+        }
         self.os.read_link(&path)
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
         let path = self.probe(path)?;
-        self.record_links(&path);
+        if let Some(root) = self.governing_root(&path) {
+            self.record_links(&path, root);
+        }
         self.os.canonicalize(&path)
     }
 }
@@ -1573,17 +1598,49 @@ impl TwylaPlugin {
                 args.specifier
             )));
         };
+        // Relative imports from an external template module must stay inside
+        // the template root rather than traversing into `.twyla/` or the
+        // project root; use root-absolute `/...` imports to reach project files.
+        if !is_root_absolute(specifier)
+            && let Some(tr) = self.ctx.template.as_deref()
+            && let Some(importer) = args.importer
+            && Path::new(importer).starts_with(tr)
+            && !admitted.starts_with(tr)
+        {
+            return Err(self.refuse(format!(
+                "can't resolve `{}`: relative import escapes the template root",
+                args.specifier
+            )));
+        }
         Ok((resolved, admitted))
     }
 
-    /// `path` (inside the root) as it appears in a module id: root-relative,
-    /// since rolldown prints `\0` ids verbatim (module comments, sourcemap
-    /// sources), and the output mustn't depend on where the project is.
+    /// `path` (inside the project or template root) as it appears in a module
+    /// id: root-relative, since rolldown prints `\0` ids verbatim (module
+    /// comments, sourcemap sources), and the output mustn't depend on where
+    /// the project or template lives on disk.
     fn root_relative(&self, path: &Path) -> String {
+        if let Some(tr) = self.ctx.template.as_deref()
+            && let Ok(rel) = path.strip_prefix(tr)
+        {
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            return format!("{TEMPLATE_VIRTUAL_PREFIX}/{rel}");
+        }
         path.strip_prefix(&self.ctx.root)
-            .expect("admitted paths are inside the root")
+            .expect("admitted paths are inside the project or template root")
             .to_string_lossy()
             .into_owned()
+    }
+
+    /// Inverse of [`Self::root_relative`].
+    fn resolve_virtual_rel(&self, rel: &str) -> Result<PathBuf, String> {
+        if let Some(tr) = self.ctx.template.as_deref()
+            && let Some(sub) = strip_template_prefix(rel)
+        {
+            return resolve_confined(tr, sub)
+                .map_err(|_| format!("path `{rel}` escapes the template root"));
+        }
+        Ok(self.ctx.root.join(rel))
     }
 
     /// `new URL("<literal>", import.meta.url)`, which rolldown reports as an
@@ -1841,7 +1898,10 @@ impl Plugin for TwylaPlugin {
         // it to this stand-in module, so rolldown rewrites the `new URL(..)`
         // to the chunk's file. The stand-in itself never runs.
         if let Some(path) = args.id.strip_prefix(NEW_URL_ID_PREFIX) {
-            let reference = self.emit_worker(&ctx, &self.ctx.root.join(path), true)?;
+            let resolved = self
+                .resolve_virtual_rel(path)
+                .map_err(|err| self.refuse(err))?;
+            let reference = self.emit_worker(&ctx, &resolved, true)?;
             ctx.associate_module_with_file_ref(args.id, &reference);
             return Ok(Some(HookLoadOutput {
                 code: ArcStr::from("export {};\n"),
@@ -1853,9 +1913,11 @@ impl Plugin for TwylaPlugin {
             && let Some((name, path)) = rest.split_once(':')
         {
             let query = Query::parse(name).map_err(|err| self.refuse(err))?;
+            let resolved = self
+                .resolve_virtual_rel(path)
+                .map_err(|err| self.refuse(err))?;
             if matches!(query, Query::Worker | Query::WorkerUrl) {
-                let worker = self.ctx.root.join(path);
-                let reference = self.emit_worker(&ctx, &worker, false)?;
+                let reference = self.emit_worker(&ctx, &resolved, false)?;
                 // The URL is filled in by `resolve_file_url`, once the worker
                 // chunk has its name.
                 let url = format!("import.meta.ROLLDOWN_FILE_URL_{reference}");
@@ -1873,7 +1935,7 @@ impl Plugin for TwylaPlugin {
                 }));
             }
             let code = self
-                .load_query(args.id, query, &self.ctx.root.join(path))
+                .load_query(args.id, query, &resolved)
                 .map_err(|err| self.refuse(err))?;
             return Ok(Some(HookLoadOutput {
                 code: ArcStr::from(code),

@@ -29,5 +29,7 @@ pub mod packages;
 pub mod project;
 pub mod redirect;
 pub mod slug;
+pub mod template;
 
 pub use project::{ContentScan, StaticFile, TwylaContext};
+pub use template::FileRoots;

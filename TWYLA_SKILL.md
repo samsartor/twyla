@@ -44,9 +44,11 @@ twyla convert --from zola --base-url <url>
 ```
 
 For every `content/**/*.md` this writes a sibling `.typ` draft (e.g.
-`guis-1.md → guis-1.typ`, `_index.md → main.typ`) and a placeholder
-`templates/lib.typ`. The drafts carry the markdown body translated to Typst,
-frontmatter as `#set document(...)`, and shortcode calls as `#name(...)`.
+`guis-1.md → guis-1.typ`, `_index.md → main.typ`). The drafts carry the
+markdown body translated to Typst, frontmatter as `#set document(...)`, and
+shortcode calls as `#name(...)`. Templates are applied automatically from
+`templates/lib.typ` (or `--template`), so drafts do not emit manual
+`#import "/templates/lib.typ": *` or `#show: {kind}-template` lines.
 
 - It **never clobbers** an existing `.typ` (generate mode). To regenerate after
   the importer improves, use `--overwrite`, or run `twyla md2typ <file.md>` to
@@ -172,10 +174,30 @@ explicit raster `format` and at least one of `width`/`height`.
 - external `http(s)` links via `#link` get `rel="noopener external" target="_blank"`.
 - `image()` / markdown `![]()` are emitted as fingerprinted asset files, not base64.
 
-**Page kinds** (selects the `{kind}-template`, and the default if `kind` unset):
+**Page kinds & automatic templates** (selects `{kind}-template(body)` from the
+active template's `lib.typ`):
 - `content/main.typ` → `root` (the site index)
 - `content/<dir>/main.typ` → `dir` (a section index)
-- anything else → `page`
+- anything else (including inline `#document(..)`) → `page`
+
+When `templates/lib.typ` exists (or an explicit `--template <source>` is
+passed), Twyla evaluates `lib.typ`, exposes all its exports as a global Typst
+module named `template` (`#import template: note` or `#template.note[...]`),
+and automatically wraps every page (file or inline `document(..)`) with the
+exact `{kind}-template(body)` export as the outermost wrapper. Missing
+`{kind}-template` leaves the page unchanged (no fallback to `page-template`, so
+an unmatched `kind` opts a page out); a matched non-function export errors.
+Missing implicit `templates/lib.typ` yields an empty `template` module and no
+wrapping. Project `/templates/...` imports are never shadowed.
+
+Pass `--template <source>` (local directory relative to cwd, or a Git remote
+`remote[#ref][:subdir]` supporting `https://`, `ssh://`, `git@host:path`,
+`github.com/owner/repo`, and `github:owner/repo`) to `build`, `serve`, or
+`convert`. Remote checkouts are shallow-cached under `.twyla/templates/` keyed
+by remote, reused offline on the same requested ref, and refreshed on
+`--update-template` or a ref change (never per watch rebuild). Only use trusted
+remote templates (they execute Typst code with read access to the site root via
+absolute `/...` paths) and avoid embedding credentials in URLs.
 
 **Static & colocated files:** everything under `static/` is copied to the
 output root; non-`.typ` files under `content/` are copied alongside their page
@@ -197,14 +219,18 @@ templates/
 └ lib.typ          # imports the above; defines {root,dir,page}-template
 ```
 
-Each page can use a single show rule:
+Pages do not need `#show: page-template` — Twyla automatically wraps each page
+using `{kind}-template` from `templates/lib.typ` (breaking change: remove any
+redundant manual `#show: {kind}-template` from older pages to avoid wrapping
+twice). Pages that use shortcodes or helpers from `templates/lib.typ` can
+import them from the built-in `template` module:
 
 ```typ
-#import "/templates/lib.typ": *
-#show: page-template
+#import template: note, figure-card
 ```
 
-A page template is then tiny — it just stitches components:
+Additional per-page `#show:` rules stack cleanly inside the outer template
+wrapper. A page template is then tiny — it just stitches components:
 
 ```typ
 #let page-template(body) = context page-shell(

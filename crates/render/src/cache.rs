@@ -68,7 +68,7 @@ use crate::render::Emit;
 /// The version of the entry format. Bump it on any change to `Entry` or to
 /// how specs serialize ([`SpecKey`]); entries of another version are
 /// ignored and overwritten.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The twyla version that wrote an entry. Builds of another version might
 /// produce different outputs for the same spec, so their entries are
@@ -89,6 +89,11 @@ pub struct Cache {
     /// copies) are absolute paths into it, so an entry carried into another
     /// checkout along with `.twyla` would validate against the wrong files.
     root: PathBuf,
+    /// Optional external template root (`--template <dir>`). Specs that
+    /// address `/__twyla_template__/...` fold this into their cache key and
+    /// entry metadata so switching templates never reuses or collides with
+    /// another template's cached assets.
+    template_root: Option<PathBuf>,
     /// Set once the cache dir (and `.twyla/.gitignore`) exist.
     ready: OnceLock<()>,
     /// This process's run dir, created on first use.
@@ -130,12 +135,23 @@ pub struct Loaded {
 
 impl Cache {
     pub fn new(root: &Path, cache_dir: PathBuf) -> Self {
+        Self::with_template(root, cache_dir, None)
+    }
+
+    pub fn with_template(root: &Path, cache_dir: PathBuf, template_root: Option<PathBuf>) -> Self {
         Self {
             dir: cache_dir,
             root: root.to_path_buf(),
+            template_root,
             ready: OnceLock::new(),
             run: OnceLock::new(),
         }
+    }
+
+    /// Compute the on-disk [`SpecKey`] for `spec`, folding in the external
+    /// template root when `spec` references the virtual template prefix.
+    pub fn spec_key(&self, spec: &AssetSpec) -> SpecKey {
+        SpecKey::with_template(spec, self.template_root.as_deref())
     }
 
     // -- objects ------------------------------------------------------------
@@ -372,9 +388,14 @@ impl Cache {
         }
         let path = self.entry_path(key).ok()?;
         let mut entry: Entry = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        let expected_template = key
+            .uses_template
+            .then(|| self.template_root.clone())
+            .flatten();
         if entry.format != FORMAT_VERSION
             || entry.twyla != TWYLA_VERSION
             || entry.root != self.root
+            || entry.template_root != expected_template
             || entry.spec != key.json
         {
             return None;
@@ -417,6 +438,10 @@ impl Cache {
             format: FORMAT_VERSION,
             twyla: TWYLA_VERSION.into(),
             root: self.root.clone(),
+            template_root: key
+                .uses_template
+                .then(|| self.template_root.clone())
+                .flatten(),
             spec: key.json.clone(),
             built: stored,
             deps: deps.to_vec(),
@@ -541,6 +566,9 @@ struct Entry {
     twyla: String,
     /// The project root the entry's paths point into (see [`Cache::root`]).
     root: PathBuf,
+    /// The external template root, when the spec references the virtual
+    /// template prefix.
+    template_root: Option<PathBuf>,
     /// The spec, as [`SpecKey::json`].
     spec: serde_json::Value,
     built: StoredBuilt,
@@ -681,20 +709,60 @@ mod hex_sha {
 pub struct SpecKey {
     pub json: serde_json::Value,
     /// Lowercase hex, 32 digits (128 bits) of the SHA-256 of `json`'s
-    /// compact encoding.
+    /// compact encoding (plus `template_root` when [`Self::uses_template`]).
     pub hex: String,
     /// [`AssetSpec::is_stable`]: whether `json` means the same thing in
     /// another process.
     pub stable: bool,
+    /// Whether this spec references the external template virtual prefix.
+    pub uses_template: bool,
 }
 
 impl SpecKey {
     pub fn new(spec: &AssetSpec) -> Self {
+        Self::with_template(spec, None)
+    }
+
+    pub fn with_template(spec: &AssetSpec, template_root: Option<&Path>) -> Self {
         let json = serde_json::to_value(spec).expect("asset specs always serialize");
         let bytes = serde_json::to_vec(&json).expect("json values always serialize");
-        let hex = hex::encode(&Sha256::digest(&bytes)[..16]);
+        let uses_template = spec_uses_template(spec);
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        if uses_template && let Some(root) = template_root {
+            hasher.update(b"\0template-root\0");
+            hasher.update(root.to_string_lossy().as_bytes());
+        }
+        let hex = hex::encode(&hasher.finalize()[..16]);
         let stable = spec.is_stable();
-        Self { json, hex, stable }
+        Self {
+            json,
+            hex,
+            stable,
+            uses_template,
+        }
+    }
+}
+
+fn spec_uses_template(spec: &AssetSpec) -> bool {
+    use twyla_core::asset::AssetSource;
+    use twyla_core::template::is_template_vpath;
+    let file_uses = |id: typst::syntax::FileId| is_template_vpath(id.vpath());
+    let src_uses = |src: &AssetSource| match src {
+        AssetSource::File(id) => file_uses(*id),
+        AssetSource::Bytes(_) => false,
+    };
+    match spec {
+        AssetSpec::File(s) => file_uses(s.file),
+        AssetSpec::Sass(s) => src_uses(&s.source),
+        AssetSpec::Raw(_) => false,
+        AssetSpec::Svg(s) => src_uses(&s.source),
+        AssetSpec::Image(s) => src_uses(&s.source),
+        AssetSpec::Typst(s) => match &s.input {
+            crate::asset::typst_doc::TypstInput::File(id) => file_uses(*id),
+            crate::asset::typst_doc::TypstInput::Content(_) => false,
+        },
+        AssetSpec::Js(s) => file_uses(s.entry),
     }
 }
 

@@ -205,7 +205,7 @@ impl Resolver {
             building: DepRecorder::new(),
             building_batch: Vec::new(),
             packages: crate::render::system_packages(ctx),
-            cache: Cache::new(&ctx.root, ctx.cache_dir.clone()),
+            cache: Cache::with_template(&ctx.root, ctx.cache_dir.clone(), ctx.template.clone()),
             stats: ResolverStats::default(),
             #[cfg(test)]
             inject_build_panic: false,
@@ -375,7 +375,7 @@ impl Resolver {
         span: Span,
         rec: &DepRecorder,
     ) -> Fetched {
-        let key = SpecKey::new(spec);
+        let key = self.cache.spec_key(spec);
         if let Some(loaded) = self.cache.load(&key) {
             return Fetched::Loaded(loaded);
         }
@@ -588,7 +588,7 @@ impl Resolver {
             .assets
             .iter()
             .filter(|asset| !asset.spec.is_stable())
-            .map(|asset| SpecKey::new(&asset.spec).hex)
+            .map(|asset| self.cache.spec_key(&asset.spec).hex)
             .collect();
         self.cache.sweep_unstable(&keep);
         self.cache.collect(&self.live_objects());
@@ -633,15 +633,29 @@ impl Resolver {
         // the build order, and the id keeps distinct entries distinct.
         type Members = BTreeMap<(PathBuf, u16), (FileId, Span)>;
         let mut groups: HashMap<JsGroupKey, Members> = HashMap::new();
+        let mut failed_entries: Vec<(AssetSpec, Span, String, Vec<Dep>)> = Vec::new();
+        let roots = self.ctx.file_roots();
         for req in reqs {
             let AssetSpec::Js(JsSpec { entry, options }) = &req.spec else {
                 continue;
+            };
+            let rec = DepRecorder::new();
+            let path = match roots.resolve_tracked(*entry, &rec) {
+                Ok(path) => path,
+                Err(err) => {
+                    failed_entries.push((
+                        req.spec.clone(),
+                        req.span,
+                        format!("asset.js: {err}"),
+                        rec.take(),
+                    ));
+                    continue;
+                }
             };
             let key = JsGroupKey {
                 options: options.clone(),
                 solo: (!options.split).then_some(*entry),
             };
-            let path = self.ctx.root.join(entry.vpath().get_without_slash());
             groups
                 .entry(key)
                 .or_default()
@@ -660,11 +674,26 @@ impl Resolver {
                     })
                 })
             })
+            .chain(failed_entries.iter().map(|(spec, ..)| spec.clone()))
             .collect();
         self.assets
             .retain(|asset| !matches!(asset.spec, AssetSpec::Js(_)) || live.contains(&asset.spec));
         self.failed
             .retain(|spec, _| !matches!(spec, AssetSpec::Js(_)) || live.contains(spec));
+
+        for (spec, span, msg, deps) in failed_entries {
+            self.assets.remove(&spec);
+            self.failed.insert(
+                spec,
+                FailedAsset {
+                    span,
+                    deps,
+                    warnings: Vec::new(),
+                    errors: eco_vec![SourceDiagnostic::error(span, msg)],
+                    diag_sources: Vec::new(),
+                },
+            );
+        }
 
         // In a fixed order, so warnings are queued deterministically.
         let mut groups: Vec<(JsGroupKey, Vec<JsMember>)> = groups
@@ -948,19 +977,18 @@ impl Resolver {
         diag_sources: &mut Vec<Source>,
     ) -> SourceResult<ResolvedAsset> {
         let _scope = typst_timing::TimingScope::with_span(spec.kind(), Some(span.into_raw()));
+        let roots = self.ctx.file_roots();
         let mut built = match spec {
-            AssetSpec::File(spec) => file::build(spec, &self.ctx.root, span, rec)?,
-            AssetSpec::Sass(spec) => sass::build(spec, &self.ctx.root, span, rec)?,
+            AssetSpec::File(spec) => file::build(spec, roots, span, rec)?,
+            AssetSpec::Sass(spec) => sass::build(spec, roots, span, rec)?,
             // `Raw` is in-memory bytes — it can't fail, so it needs no span.
             AssetSpec::Raw(spec) => raw::build(spec),
-            AssetSpec::Svg(spec) => svg::build(spec, &self.ctx.root, span, rec, warnings)?,
-            AssetSpec::Image(spec) => {
-                image::build(world, spec, &self.ctx.root, &self.packages, span, rec)?
-            }
+            AssetSpec::Svg(spec) => svg::build(spec, roots, span, rec, warnings)?,
+            AssetSpec::Image(spec) => image::build(world, spec, roots, &self.packages, span, rec)?,
             AssetSpec::Typst(spec) => typst_doc::build(
                 world,
                 spec,
-                &self.ctx.root,
+                roots,
                 &self.packages,
                 span,
                 rec,
