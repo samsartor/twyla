@@ -5477,11 +5477,11 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "slug",
- "svgm-core",
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "twyla-asset-sass",
+ "twyla-asset-svg",
  "twyla-core",
  "twyla-html",
  "twyla-watch",
@@ -5509,6 +5509,22 @@ dependencies = [
  "comemo",
  "ecow",
  "grass",
+ "tempfile",
+ "twyla-core",
+ "twyla-watch",
+ "typst-library",
+ "typst-syntax",
+ "typst-utils",
+]
+
+[[package]]
+name = "twyla-asset-svg"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "ecow",
+ "hex",
+ "svgm-core",
  "tempfile",
  "twyla-core",
  "twyla-watch",

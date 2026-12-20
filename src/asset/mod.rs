@@ -9,10 +9,10 @@
 
 pub(crate) mod image;
 pub(crate) mod js;
-pub(crate) mod svg;
 pub(crate) mod typst_doc;
 
 pub(crate) use twyla_asset_sass as sass;
+pub(crate) use twyla_asset_svg as svg;
 pub(crate) use twyla_core::asset::{file, raw};
 
 pub use twyla_core::asset::{

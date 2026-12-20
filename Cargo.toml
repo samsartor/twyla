@@ -11,6 +11,7 @@ twyla-core = { path = "crates/core" }
 twyla-html = { path = "crates/html" }
 twyla-watch = { path = "crates/watch" }
 twyla-asset-sass = { path = "crates/asset-sass" }
+twyla-asset-svg = { path = "crates/asset-svg" }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Typst 0.15.1 plus Twyla's custom introspection hooks, PDF loader export, and
@@ -143,6 +144,7 @@ twyla-core.workspace = true
 twyla-html.workspace = true
 twyla-watch.workspace = true
 twyla-asset-sass.workspace = true
+twyla-asset-svg.workspace = true
 clap.workspace = true
 typst.workspace = true
 typst-bundle.workspace = true
@@ -175,7 +177,6 @@ ansi-to-html.workspace = true
 owo-colors.workspace = true
 iddqd.workspace = true
 rayon.workspace = true
-svgm-core.workspace = true
 rolldown.workspace = true
 rolldown_plugin.workspace = true
 rolldown_fs.workspace = true

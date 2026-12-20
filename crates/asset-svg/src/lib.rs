@@ -20,20 +20,20 @@
 //! `id` was requested — that contract can't be met without parsing, so it's an
 //! error.
 
-use super::{
-    AssetInput, AssetSource, AssetSpec, Built, OutputReq, emit_or_request, resolve_input, sha256,
-};
-use crate::ledger::DepRecorder;
-use crate::project::TwylaContext;
-use crate::render::Emit;
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use svgm_core::ast::{Attribute, Document, NodeKind};
-use twyla_core::asset_methods;
 pub use twyla_core::asset::svg::SvgId;
-use typst::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
-use typst::foundations::{Bytes, Packed, ShowFn, StyleChain, elem, func, scope};
-use typst::loading::Encoding;
-use typst::syntax::Span;
+use twyla_core::asset::{
+    AssetInput, AssetSource, AssetSpec, Built, OutputReq, emit_or_request, resolve_input, sha256,
+};
+use twyla_core::asset_methods;
+use twyla_core::emit::Emit;
+use twyla_core::project::TwylaContext;
+use twyla_watch::ledger::DepRecorder;
+use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
+use typst_library::foundations::{Bytes, Packed, ShowFn, StyleChain, elem, func, scope};
+use typst_library::loading::Encoding;
+use typst_syntax::Span;
 
 /// Minify an SVG asset and optionally set an `id` on its root element.
 ///
@@ -75,10 +75,10 @@ asset_methods!(SvgAsset, spec, output, Some(Encoding::Utf8), extra {
     /// with `id: none`. Contextual — call it inside `#context`.
     #[func(contextual)]
     fn elem_id(
-        engine: &mut ::typst::engine::Engine,
-        context: ::comemo::Tracked<::typst::foundations::Context>,
-        this: ::typst::foundations::Content,
-    ) -> ::typst::diag::HintedStrResult<::typst::foundations::Str> {
+        engine: &mut ::typst_library::engine::Engine,
+        context: ::comemo::Tracked<::typst_library::foundations::Context>,
+        this: ::typst_library::foundations::Content,
+    ) -> ::typst_library::diag::HintedStrResult<::typst_library::foundations::Str> {
         let elem = this.into_packed::<SvgAsset>().unwrap();
         let styles = context.styles()?;
         let spec = spec(&elem, styles)?;
@@ -90,22 +90,23 @@ asset_methods!(SvgAsset, spec, output, Some(Encoding::Utf8), extra {
         }
         // `Read` marks the asset as needed without forcing emission — whether
         // the file is written is decided by the `.url()`/bare usages.
-        match crate::asset::introspect_asset(
+        match twyla_core::asset::introspect_asset(
             engine,
             spec,
             elem.span(),
             vec![OutputReq::Read],
         ) {
-            Some(asset) => Ok(::typst::foundations::Str::from(
+            Some(asset) => Ok(::typst_library::foundations::Str::from(
                 asset.built.elem_id.clone().unwrap_or_default(),
             )),
-            None => Ok(::typst::foundations::Str::from(ELEM_ID_PENDING)),
+            None => Ok(::typst_library::foundations::Str::from(ELEM_ID_PENDING)),
         }
     }
 });
 
 /// Placeholder id returned before the asset resolves; like
-/// [`ASSET_PENDING`](super::ASSET_PENDING) it never survives convergence.
+/// [`ASSET_PENDING`](twyla_core::asset::ASSET_PENDING) it never survives
+/// convergence.
 const ELEM_ID_PENDING: &str = "__twyla-svg-id-pending__";
 
 /// Build an `asset.svg` element's [`AssetSpec`] from its (style-resolved)
@@ -122,11 +123,10 @@ fn output(elem: &Packed<SvgAsset>, styles: StyleChain) -> HintedStrResult<Output
     Ok(elem.output.get_cloned(styles))
 }
 
-/// Build an SVG [`AssetSpec`] for the native image rule ([`crate::rules`]): the
-/// parameters come entirely from `#set asset.svg(..)` on the style chain, so a
-/// markdown `![](icon.svg)` minifies under the same set rules. Mirrors
-/// [`image::spec_from_styles`](super::image::spec_from_styles).
-pub(crate) fn spec_from_styles(source: AssetSource, styles: StyleChain) -> AssetSpec {
+/// Build an SVG [`AssetSpec`] for the native image rule: the parameters come
+/// entirely from `#set asset.svg(..)` on the style chain, so a markdown
+/// `![](icon.svg)` minifies under the same set rules.
+pub fn spec_from_styles(source: AssetSource, styles: StyleChain) -> AssetSpec {
     AssetSpec::Svg {
         source,
         minify: styles.get(SvgAsset::minify),
@@ -147,7 +147,7 @@ pub const SHOW_RULE: ShowFn<SvgAsset> = |elem, engine, styles| {
 /// Minify the source (unless `minify: false`) and inject the requested root
 /// `id`. When neither transformation applies the bytes pass through verbatim —
 /// `asset.svg(minify: false)` degenerates to a fingerprinted copy.
-pub(crate) fn build(
+pub fn build(
     source: &AssetSource,
     minify: bool,
     id: &SvgId,
@@ -245,7 +245,7 @@ fn process(
 /// Minify an already-generated SVG string (no id handling) — for
 /// `asset.typst(format: "svg", minify: true)`. Best-effort: an unparsable
 /// input warns and passes through.
-pub(crate) fn minify_str(svg: String, span: Span, warnings: &mut Vec<SourceDiagnostic>) -> String {
+pub fn minify_str(svg: String, span: Span, warnings: &mut Vec<SourceDiagnostic>) -> String {
     match svgm_core::parser::parse(&svg) {
         Ok(mut doc) => {
             let passes = svgm_core::config::passes_for_config(&svgm_core::Config::default());
@@ -304,4 +304,114 @@ fn err_at(span: Span, msg: impl std::fmt::Display) -> EcoVec<SourceDiagnostic> {
         span,
         EcoString::from(msg.to_string())
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_ctx() -> (TwylaContext, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        let ctx = TwylaContext::new(dir.path(), None).unwrap();
+        (ctx, dir)
+    }
+
+    #[test]
+    fn minifies_and_injects_fixed_id() {
+        let (ctx, _dir) = empty_ctx();
+        let rec = DepRecorder::new();
+        let mut warnings = Vec::new();
+        let raw = b"<!-- comment --><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"10\" height=\"10\"/></svg>";
+        let built = build(
+            &AssetSource::Bytes(Bytes::new(raw.to_vec())),
+            true,
+            &SvgId::Fixed("icon".into()),
+            &ctx,
+            Span::detached(),
+            &rec,
+            &mut warnings,
+        )
+        .unwrap();
+
+        assert!(warnings.is_empty());
+        assert_eq!(built.elem_id.as_deref(), Some("icon"));
+        let out = String::from_utf8(built.emit.read().unwrap().to_vec()).unwrap();
+        assert!(!out.contains("comment"), "got: {out}");
+        assert!(out.contains("id=\"icon\""), "got: {out}");
+    }
+
+    #[test]
+    fn auto_id_is_derived_from_source_bytes_and_replaces_existing() {
+        let (ctx, _dir) = empty_ctx();
+        let rec = DepRecorder::new();
+        let mut warnings = Vec::new();
+        let raw = b"<svg id=\"old\" xmlns=\"http://www.w3.org/2000/svg\"/>";
+        let built = build(
+            &AssetSource::Bytes(Bytes::new(raw.to_vec())),
+            false,
+            &SvgId::Auto,
+            &ctx,
+            Span::detached(),
+            &rec,
+            &mut warnings,
+        )
+        .unwrap();
+
+        let expected_id = auto_id(raw);
+        assert_eq!(built.elem_id.as_deref(), Some(expected_id.as_str()));
+        let out = String::from_utf8(built.emit.read().unwrap().to_vec()).unwrap();
+        assert!(out.contains(&format!("id=\"{expected_id}\"")), "got: {out}");
+        assert!(!out.contains("id=\"old\""), "got: {out}");
+    }
+
+    #[test]
+    fn unparsable_svg_warns_without_id_and_errors_with_id() {
+        let (ctx, _dir) = empty_ctx();
+        let rec = DepRecorder::new();
+        let broken = b"<svg><open></svg>";
+
+        let mut warnings = Vec::new();
+        let built = build(
+            &AssetSource::Bytes(Bytes::new(broken.to_vec())),
+            true,
+            &SvgId::None,
+            &ctx,
+            Span::detached(),
+            &rec,
+            &mut warnings,
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(built.emit.read().unwrap().as_slice(), broken);
+
+        let mut warnings = Vec::new();
+        let err = build(
+            &AssetSource::Bytes(Bytes::new(broken.to_vec())),
+            true,
+            &SvgId::Auto,
+            &ctx,
+            Span::detached(),
+            &rec,
+            &mut warnings,
+        )
+        .unwrap_err();
+        assert!(err[0].message.contains("cannot set an `id`"));
+    }
+
+    #[test]
+    fn minify_str_optimizes_valid_and_warns_on_invalid() {
+        let mut warnings = Vec::new();
+        let ok = minify_str(
+            "<!-- hi --><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".to_string(),
+            Span::detached(),
+            &mut warnings,
+        );
+        assert!(warnings.is_empty());
+        assert!(!ok.contains("hi"));
+
+        let bad = minify_str("<svg><open></svg>".to_string(), Span::detached(), &mut warnings);
+        assert_eq!(bad, "<svg><open></svg>");
+        assert_eq!(warnings.len(), 1);
+    }
 }

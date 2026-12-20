@@ -1,0 +1,18 @@
+[package]
+name = "twyla-asset-svg"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+comemo.workspace = true
+ecow.workspace = true
+hex.workspace = true
+svgm-core.workspace = true
+twyla-core.workspace = true
+twyla-watch.workspace = true
+typst-library.workspace = true
+typst-syntax.workspace = true
+typst-utils.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
