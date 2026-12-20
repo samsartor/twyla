@@ -7,9 +7,9 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-twyla-core = { path = "crates/twyla-core" }
-twyla-html = { path = "crates/twyla-html" }
-twyla-watch = { path = "crates/twyla-watch" }
+twyla-core = { path = "crates/core" }
+twyla-html = { path = "crates/html" }
+twyla-watch = { path = "crates/watch" }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Typst 0.15.1 plus Twyla's custom introspection hooks, PDF loader export, and
