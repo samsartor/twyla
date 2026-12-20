@@ -3,6 +3,9 @@ name = "twyla-watch"
 version.workspace = true
 edition.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 notify.workspace = true
 serde.workspace = true

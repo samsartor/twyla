@@ -124,6 +124,7 @@ pub struct Resolver {
     pub stats: ResolverStats,
     /// Test hook: panic right after the next asset build, before its deps
     /// are filed, to exercise panic recovery.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub inject_build_panic: bool,
 }
@@ -206,6 +207,7 @@ impl Resolver {
             packages: crate::render::system_packages(ctx),
             cache: Cache::new(&ctx.root, ctx.cache_dir.clone()),
             stats: ResolverStats::default(),
+            #[cfg(any(test, feature = "test-support"))]
             inject_build_panic: false,
         }
     }
@@ -551,6 +553,7 @@ impl Resolver {
     }
 
     /// How many `asset.js` group builds are cached (for tests).
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn js_group_count(&self) -> usize {
         self.js_groups.len()
@@ -698,6 +701,7 @@ impl Resolver {
             if let Ok(built) = &mut group.result {
                 built.iter_mut().for_each(|built| self.cache.absorb(built));
             }
+            #[cfg(any(test, feature = "test-support"))]
             if std::mem::take(&mut self.inject_build_panic) {
                 panic!("injected asset build panic");
             }
@@ -800,6 +804,7 @@ impl Resolver {
             // The recorder belongs to the resolver, not the build: whatever
             // the build touched before failing (or panicking) is kept.
             let fetched = self.fetch(world, &req.spec, req.span, &self.building);
+            #[cfg(any(test, feature = "test-support"))]
             if std::mem::take(&mut self.inject_build_panic) {
                 panic!("injected asset build panic");
             }

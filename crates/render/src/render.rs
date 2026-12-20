@@ -442,6 +442,7 @@ impl RenderWorld {
 
     /// Swap the cached bytes of an earlier read of `path`, leaving its stamp:
     /// what a stamp-preserving edit looks like to [`TwylaLoader::reuse`].
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn tamper_cached_read(&self, path: &Path, bytes: &[u8]) {
         let mut unchanged = self.files.loader().unchanged.lock().unwrap();
@@ -760,11 +761,19 @@ fn install_sys(global: &mut Scope) {
 }
 
 /// The embedded fonts, then the system's.
-///
-/// The system scan and embedded font parsing happen once per process instead of
-/// once per world: normal CLI commands only build one world anyway (and `serve`
-/// explicitly enumerates fonts once at startup), while downstream test suites
-/// build hundreds of cold worlds across crates.
+#[cfg(not(any(test, feature = "test-support")))]
+fn load_fonts() -> FontStore {
+    let mut fonts = FontStore::new();
+    fonts.extend(typst_kit::fonts::embedded());
+    fonts.extend(typst_kit::fonts::system());
+    fonts
+}
+
+/// Test builds: the same fonts in the same order, but the system scan (and
+/// parsing the embedded fonts) happens once per test process instead of once
+/// per world — it takes seconds in a debug build, and the end-to-end tests
+/// build hundreds of cold worlds.
+#[cfg(any(test, feature = "test-support"))]
 fn load_fonts() -> FontStore {
     use std::sync::OnceLock;
     use typst::text::FontInfo;

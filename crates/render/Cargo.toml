@@ -3,6 +3,9 @@ name = "twyla-render"
 version.workspace = true
 edition.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 ansi-to-html.workspace = true
 comemo.workspace = true

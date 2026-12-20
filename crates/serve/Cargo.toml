@@ -16,4 +16,5 @@ twyla-watch.workspace = true
 iddqd.workspace = true
 image.workspace = true
 tempfile.workspace = true
+twyla-render = { workspace = true, features = ["test-support"] }
 typst.workspace = true
