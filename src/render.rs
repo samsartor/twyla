@@ -16,11 +16,10 @@ use std::{fmt, fs, io};
 use iddqd::{IdHashItem, IdHashMap, id_upcast};
 use indicatif::MultiProgress;
 
-use typst::diag::{FileError, FileResult, PackageError, PackageResult, SourceDiagnostic, Warned};
+use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
 use typst::foundations::{
     Binding, Bytes, Datetime, Dict, Duration, IntoValue, Module, Scope, Value, Version,
 };
-use typst::syntax::package::PackageSpec;
 use typst::syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
@@ -28,15 +27,12 @@ use typst::{Library, LibraryExt, World};
 use typst_bundle::{BundleDocument, BundleFile};
 use typst_kit::diagnostics::termcolor::{Buffer, ColorChoice, StandardStream};
 use typst_kit::diagnostics::{self, DiagnosticFormat, DiagnosticWorld};
-use typst_kit::downloader::SystemDownloader;
-use typst_kit::files::FsRoot;
 use typst_kit::files::{FileLoader, FileStore};
 use typst_kit::fonts::FontStore;
-use typst_kit::packages::{FsPackages, SystemPackages, UniversePackages};
+use typst_kit::packages::SystemPackages;
 use typst_library::Feature;
 
 use crate::asset::ResolvedAsset;
-use crate::cache::create_new;
 use crate::compile::CompiledBundle;
 use crate::document::ResolvedDocument;
 use crate::ledger::{self, Dep};
@@ -44,6 +40,10 @@ use crate::progress;
 use crate::project::{ContentScan, TwylaContext};
 use crate::resolver::Resolver;
 use crate::watch::{ChangedPaths, Stamp};
+
+pub use twyla_core::emit::Emit;
+pub(crate) use twyla_core::packages::{locate_package, system_packages};
+use twyla_core::emit::{copy_new, create_new, replace_via_temp};
 
 /// A pre-rendered render/compile failure.
 ///
@@ -105,71 +105,6 @@ pub struct OutputDoc {
     pub meta: Option<ResolvedDocument>,
 }
 
-/// Some data which can be emitted to the output directory.
-///
-/// TODO(on-disk cache): `Copy` re-opens the live source path for `.read()`,
-/// output writing and HTTP serving, but the asset's fingerprint was hashed
-/// from an earlier read. A source replaced in between publishes new bytes
-/// under the old fingerprint (serve can hit this even after a successful
-/// build, while the next rebuild is pending). Snapshotting `asset.file`
-/// sources into the [object store](crate::cache::Cache) while hashing
-/// would fix it.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Emit {
-    /// Output a build just produced, held in memory until the resolver files
-    /// it in the object store ([`Cache::absorb`](crate::cache::Cache::absorb)).
-    /// Only outlives that if the store can't be written.
-    Bytes(Bytes),
-    /// An immutable, content-addressed file in the object store.
-    Object(PathBuf),
-    /// A project file emitted verbatim (`asset.file`), read from its source.
-    Copy(PathBuf),
-}
-
-impl Emit {
-    /// Write this output to `dest`, replacing whatever is there (see
-    /// [`replace_file`]). A stored object is hard-linked into place when the
-    /// output dir is on the cache's filesystem — no copy at all — and
-    /// copied otherwise (and always on Windows); in-memory bytes are written; a verbatim project
-    /// file is copied.
-    pub(crate) fn write_to(&self, dest: &Path) -> io::Result<()> {
-        match self {
-            Emit::Bytes(bytes) => replace_file(dest, |tmp| create_new(tmp)?.write_all(bytes)),
-            Emit::Object(src) => {
-                if same_file(src, dest) {
-                    return Ok(());
-                }
-                // Windows can't rename over a read-only file, and a link
-                // would share the object's read-only flag, so the next
-                // build couldn't replace the output. Copy instead.
-                if cfg!(windows) {
-                    return replace_file(dest, |tmp| copy_new(src, tmp));
-                }
-                replace_file(dest, |tmp| {
-                    fs::hard_link(src, tmp).or_else(|err| {
-                        if err.kind() == io::ErrorKind::AlreadyExists {
-                            return Err(err);
-                        }
-                        // Another filesystem (or one without hard links).
-                        copy_new(src, tmp)
-                    })
-                })
-            }
-            Emit::Copy(src) => replace_file(dest, |tmp| copy_new(src, tmp)),
-        }
-    }
-
-    /// The output bytes — the in-memory buffer, or a fresh read of the file.
-    /// Backs `asset.*().read()`. Not held in RAM for the path-backed
-    /// variants, so reading a large asset is pay-as-you-go.
-    pub(crate) fn read(&self) -> io::Result<Bytes> {
-        match self {
-            Emit::Bytes(bytes) => Ok(bytes.clone()),
-            Emit::Object(src) | Emit::Copy(src) => Ok(Bytes::new(fs::read(src)?)),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub enum Output {
     Doc(OutputDoc),
@@ -223,48 +158,33 @@ impl Output {
     pub fn write_to(&self, dest: &Path) -> io::Result<()> {
         match self {
             Output::Doc(d) => {
-                replace_file(dest, |tmp| create_new(tmp)?.write_all(d.html.as_bytes()))
+                replace_via_temp(dest, |tmp| create_new(tmp)?.write_all(d.html.as_bytes()))
             }
             Output::Asset { asset, .. } => asset.built.emit.write_to(dest),
             Output::Companion { emit, .. } => emit.write_to(dest),
-            Output::Static(_, src) => replace_file(dest, |tmp| copy_new(src, tmp)),
+            Output::Static(_, src) => replace_via_temp(dest, |tmp| copy_new(src, tmp)),
             Output::Generated { bytes, .. } => {
-                replace_file(dest, |tmp| create_new(tmp)?.write_all(bytes))
+                replace_via_temp(dest, |tmp| create_new(tmp)?.write_all(bytes))
             }
         }
     }
 }
 
-/// Replace `dest` without ever opening the existing file for writing: `fill`
-/// creates a temporary file next to it, which is then renamed over `dest`.
-/// Writing in place would be wrong whenever `dest` is a hard link to a cache
-/// object (an asset the last build linked there): it would fail on the
-/// object's read-only mode, or — if someone made it writable — corrupt the
-/// cache.
-fn replace_file(dest: &Path, fill: impl FnMut(&Path) -> io::Result<()>) -> io::Result<()> {
-    crate::cache::replace_via_temp(dest, fill)
+/// Every file under `static/` as an [`Output::Static`]. A missing `static/`
+/// yields nothing.
+pub fn static_outputs(ctx: &TwylaContext) -> Result<Vec<Output>, String> {
+    Ok(ctx
+        .static_files()?
+        .into_iter()
+        .map(|(key, path)| Output::Static(key, path))
+        .collect())
 }
 
-/// Copy `src` into a new file at `dest`. Not `fs::copy`, which would
-/// truncate an existing `dest` and copy `src`'s mode (an object's
-/// read-only one).
-fn copy_new(src: &Path, dest: &Path) -> io::Result<()> {
-    io::copy(&mut fs::File::open(src)?, &mut create_new(dest)?).map(drop)
-}
-
-/// Whether `a` and `b` are the same file (`b` is already a hard link to `a`).
-#[cfg(unix)]
-fn same_file(a: &Path, b: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
-        _ => false,
-    }
-}
-
-#[cfg(not(unix))]
-fn same_file(_: &Path, _: &Path) -> bool {
-    false
+/// One `static/` file as an [`Output::Static`], keyed by its root-relative
+/// `/`-separated path (`static/site.css` → `site.css`).
+pub fn static_output(ctx: &TwylaContext, path: &Path) -> Option<Output> {
+    ctx.static_entry(path)
+        .map(|(key, path)| Output::Static(key, path))
 }
 
 impl IdHashItem for Output {
@@ -684,7 +604,7 @@ impl RenderWorld {
         for out in scan
             .static_files
             .iter()
-            .filter_map(|path| self.ctx.static_output(path))
+            .filter_map(|path| static_output(&self.ctx, path))
         {
             if let Err(err) = all.insert_unique(out) {
                 return Err(duplication_error(err).0);
@@ -877,72 +797,6 @@ fn load_fonts() -> FontStore {
         (font, info.clone())
     }));
     fonts
-}
-
-/// The package sources every compile of `ctx` uses — the outer world's
-/// loader and each `asset.typst` sub-world alike: local packages from
-/// [`TwylaContext::package_dir`] (or the system data dir), downloads cached in
-/// the system cache dir, fetched from Typst Universe on a miss.
-pub(crate) fn system_packages(ctx: &TwylaContext) -> SystemPackages {
-    let data = match &ctx.package_dir {
-        Some(dir) => Some(FsPackages::new(dir)),
-        None => FsPackages::system_data(),
-    };
-    SystemPackages::from_parts(
-        data,
-        FsPackages::system_cache(),
-        UniversePackages::new(SystemDownloader::new(concat!(
-            "twyla/",
-            env!("CARGO_PKG_VERSION"),
-        ))),
-    )
-}
-
-/// Find `spec`'s root directory, recording the lookup as a ledger probe
-/// through `record`: the local candidate `<data>/<ns>/<name>/<version>`,
-/// whose existence decides the lookup — a missing `@local` package fails
-/// until it's installed there, and a local copy overrides a cached download.
-/// The answer is derived from that same probe, so it can't disagree with the
-/// record. (Downloads land in the cache dir, which only the compile itself
-/// writes, so it isn't recorded.)
-pub(crate) fn locate_package(
-    packages: &SystemPackages,
-    spec: &PackageSpec,
-    record: &mut dyn FnMut(Dep),
-) -> PackageResult<FsRoot> {
-    if let Some(data) = packages.data() {
-        let dir = data
-            .path()
-            .join(format!("{}/{}/{}", spec.namespace, spec.name, spec.version));
-        let (dep, meta) = ledger::observe_probe(&dir);
-        record(dep);
-        if meta.is_some() {
-            return Ok(FsRoot::new(dir));
-        }
-    }
-    // Not installed locally (as recorded). Go straight to the download cache
-    // and Universe — the same steps as `SystemPackages::obtain` after its own
-    // local lookup, which isn't repeated: a package installed between the
-    // recorded miss and a second lookup would load while the ledger says
-    // `Missing`, and the first watch update would rebuild for nothing.
-    let Some(cache) = packages.cache() else {
-        return Err(PackageError::NotFound(spec.clone()));
-    };
-    if let Some(root) = cache.obtain(spec) {
-        return Ok(root);
-    }
-    if spec.namespace == UniversePackages::NAMESPACE {
-        let mut archive = packages.universe().package(spec)?;
-        cache.store(spec, |tempdir| {
-            archive
-                .unpack(tempdir)
-                .map_err(|err| PackageError::MalformedArchive(Some(ecow::eco_format!("{err}"))))
-        })?;
-        if let Some(root) = cache.obtain(spec) {
-            return Ok(root);
-        }
-    }
-    Err(PackageError::NotFound(spec.clone()))
 }
 
 /// FileLoader for [`FileStore`]: serves project files from the on-disk

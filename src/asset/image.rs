@@ -28,7 +28,6 @@ use std::io::Cursor;
 
 use super::{
     AssetInput, AssetSource, AssetSpec, Built, OutputReq, emit_or_request, resolve_input, sha256,
-    typst_doc,
 };
 use crate::ledger::DepRecorder;
 use crate::project::TwylaContext;
@@ -39,10 +38,12 @@ use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat};
+use twyla_core::asset_methods;
+pub use twyla_core::asset::image::{Filter, Fit, Format, OutputFormat};
 use typst::World;
 use typst::diag::{HintedStrResult, LoadedWithin, SourceDiagnostic, SourceResult};
 use typst::foundations::{
-    AutoValue, Bytes, Cast, Content, Packed, ShowFn, Smart, StyleChain, cast, elem, func, scope,
+    Bytes, Content, Packed, ShowFn, Smart, StyleChain, elem, func, scope,
 };
 use typst::layout::{Abs, Frame, FrameItem, Point, Size};
 use typst::loading::{LoadSource, Loaded};
@@ -207,110 +208,27 @@ pub const SHOW_RULE: ShowFn<ImageAsset> = |elem, engine, styles| {
     )
 };
 
-/// How an image is fit into the requested `width`×`height`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Fit {
-    /// Scale to fit *inside* the box, preserving aspect ratio (no crop).
-    Contain,
-    /// Scale and crop to *fill* the box, preserving aspect ratio.
-    Cover,
-    /// Scale to the exact dimensions, distorting aspect ratio.
-    Stretch,
-}
-
-/// Resampling filter used when scaling, mapped onto [`image`]'s [`FilterType`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Filter {
-    /// Nearest-neighbor — fastest, blocky.
-    Nearest,
-    /// Linear (triangle) filter.
-    Triangle,
-    /// Cubic (Catmull-Rom) filter.
-    CatmullRom,
-    /// Gaussian filter.
-    Gaussian,
-    /// Lanczos with window 3 — best downscaling quality.
-    Lanczos,
-}
-
-impl From<Filter> for FilterType {
-    fn from(f: Filter) -> Self {
-        match f {
-            Filter::Nearest => FilterType::Nearest,
-            Filter::Triangle => FilterType::Triangle,
-            Filter::CatmullRom => FilterType::CatmullRom,
-            Filter::Gaussian => FilterType::Gaussian,
-            Filter::Lanczos => FilterType::Lanczos3,
-        }
+fn to_filter_type(f: Filter) -> FilterType {
+    match f {
+        Filter::Nearest => FilterType::Nearest,
+        Filter::Triangle => FilterType::Triangle,
+        Filter::CatmullRom => FilterType::CatmullRom,
+        Filter::Gaussian => FilterType::Gaussian,
+        Filter::Lanczos => FilterType::Lanczos3,
     }
 }
 
-/// Output image format selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Format {
-    /// Preserve the detected source format.
-    Auto,
-    /// Transcode to an explicit format.
-    Explicit(OutputFormat),
-}
-
-cast! {
-    Format,
-    self => match self {
-        Self::Auto => AutoValue.into_value(),
-        Self::Explicit(v) => v.into_value(),
-    },
-    _v: AutoValue => Self::Auto,
-    v: OutputFormat => Self::Explicit(v),
-}
-
-impl Format {
-    fn explicit(self) -> Option<OutputFormat> {
-        match self {
-            Self::Auto => None,
-            Self::Explicit(format) => Some(format),
-        }
-    }
-}
-
-/// An explicitly selected raster output format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OutputFormat {
-    Png,
-    Jpeg,
-    Gif,
-    Webp,
-    Avif,
-}
-
-impl OutputFormat {
-    /// The output file extension (also the static server's Content-Type key).
-    fn ext(self) -> &'static str {
-        match self {
-            OutputFormat::Png => "png",
-            OutputFormat::Jpeg => "jpg",
-            OutputFormat::Gif => "gif",
-            OutputFormat::Webp => "webp",
-            OutputFormat::Avif => "avif",
-        }
-    }
-
-    /// Map the `image` crate's detected source format to one of ours, for the
-    /// `format: auto` case. Returns `None` for formats
-    /// we can't re-encode (e.g. an exotic input) — the caller errors.
-    fn from_detected(format: ImageFormat) -> Option<OutputFormat> {
-        match format {
-            ImageFormat::Png => Some(OutputFormat::Png),
-            ImageFormat::Jpeg => Some(OutputFormat::Jpeg),
-            ImageFormat::Gif => Some(OutputFormat::Gif),
-            ImageFormat::WebP => Some(OutputFormat::Webp),
-            ImageFormat::Avif => Some(OutputFormat::Avif),
-            _ => None,
-        }
+/// Map the `image` crate's detected source format to one of ours, for the
+/// `format: auto` case. Returns `None` for formats
+/// we can't re-encode (e.g. an exotic input) — the caller errors.
+fn output_format_from_detected(format: ImageFormat) -> Option<OutputFormat> {
+    match format {
+        ImageFormat::Png => Some(OutputFormat::Png),
+        ImageFormat::Jpeg => Some(OutputFormat::Jpeg),
+        ImageFormat::Gif => Some(OutputFormat::Gif),
+        ImageFormat::WebP => Some(OutputFormat::Webp),
+        ImageFormat::Avif => Some(OutputFormat::Avif),
+        _ => None,
     }
 }
 
@@ -360,7 +278,7 @@ pub(crate) fn build(
         Ok(detected) => {
             let out_format = match format.explicit() {
                 Some(f) => f,
-                None => OutputFormat::from_detected(detected).ok_or_else(|| {
+                None => output_format_from_detected(detected).ok_or_else(|| {
                     err_at(
                         span,
                         format_args!(
@@ -372,7 +290,7 @@ pub(crate) fn build(
             let img = image::load_from_memory_with_format(&bytes, detected)
                 .map_err(|err| err_at(span, format_args!("failed to decode image: {err}")))?;
             (
-                resize(img, width, height, fit, filter.into(), span)?,
+                resize(img, width, height, fit, to_filter_type(filter), span)?,
                 out_format,
             )
         }
@@ -510,7 +428,7 @@ fn rasterize(
             let families: Vec<&str> = families(StyleChain::new(&library.styles))
                 .map(|family| family.as_str())
                 .collect();
-            let files = typst_doc::file_world(world, ctx, packages, rec);
+            let files = twyla_core::packages::file_world(world, ctx, packages, rec);
             let files: &dyn World = &files;
             let svg = SvgImage::with_fonts_images(data, files.track(), &families, file)
                 .within(&loaded)?;

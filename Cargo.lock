@@ -5482,6 +5482,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
+ "twyla-core",
  "twyla-html",
  "twyla-watch",
  "typst",
@@ -5499,6 +5500,25 @@ dependencies = [
  "unscanny",
  "url",
  "webp",
+]
+
+[[package]]
+name = "twyla-core"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "ecow",
+ "hex",
+ "iddqd",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "twyla-watch",
+ "typst-kit",
+ "typst-library",
+ "typst-syntax",
+ "typst-utils",
 ]
 
 [[package]]

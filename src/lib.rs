@@ -25,7 +25,6 @@ pub mod examples;
 pub mod import;
 pub mod lint;
 pub mod progress;
-pub mod project;
 pub mod redirect;
 pub mod reflect;
 pub mod render;
@@ -33,8 +32,8 @@ pub mod resolver;
 pub mod rules;
 pub mod serve;
 pub mod session;
-pub mod slug;
 
+pub use twyla_core::{project, slug};
 pub use twyla_html::{diff, html};
 pub use twyla_watch::{ledger, watch};
 

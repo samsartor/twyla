@@ -9,14 +9,14 @@
 use std::path::PathBuf;
 
 use super::{AssetSpec, Built, OutputReq, emit_or_request, resolve_path};
-use crate::ledger::{DepRecorder, annotate};
+use crate::emit::Emit;
 use crate::project::TwylaContext;
-use crate::render::Emit;
 use ecow::{EcoString, eco_vec};
-use typst::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
-use typst::foundations::{Packed, PathOrStr, ShowFn, StyleChain, elem, func, scope};
-use typst::loading::Encoding;
-use typst::syntax::{FileId, Span};
+use twyla_watch::ledger::{DepRecorder, annotate};
+use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
+use typst_library::foundations::{Packed, PathOrStr, ShowFn, StyleChain, elem, func, scope};
+use typst_library::loading::Encoding;
+use typst_syntax::{FileId, Span};
 
 /// Pulls in a file verbatim as an asset.
 ///
@@ -61,7 +61,7 @@ pub const SHOW_RULE: ShowFn<FileAsset> = |elem, engine, styles| {
 
 /// Fingerprint the file by streaming it through the recorder (never holding
 /// it in memory) and emit it as a copy of the source path.
-pub(crate) fn build(
+pub fn build(
     file: FileId,
     ctx: &TwylaContext,
     span: Span,
@@ -81,7 +81,7 @@ pub(crate) fn build(
 /// The [`Built`] of a verbatim copy of `path`, whose contents hash to
 /// `hash`. Shared with `asset.js`'s `?url` imports, so a file imported that
 /// way gets exactly the output path (and URL) `asset.file` gives it.
-pub(crate) fn copied(path: PathBuf, hash: [u8; 32]) -> Built {
+pub fn copied(path: PathBuf, hash: [u8; 32]) -> Built {
     Built {
         sha256: hash,
         stem: path

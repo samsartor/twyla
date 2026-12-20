@@ -28,10 +28,10 @@ use crate::project::TwylaContext;
 use crate::render::Emit;
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use svgm_core::ast::{Attribute, Document, NodeKind};
+use twyla_core::asset_methods;
+pub use twyla_core::asset::svg::SvgId;
 use typst::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
-use typst::foundations::{
-    AutoValue, Bytes, NoneValue, Packed, ShowFn, StyleChain, cast, elem, func, scope,
-};
+use typst::foundations::{Bytes, Packed, ShowFn, StyleChain, elem, func, scope};
 use typst::loading::Encoding;
 use typst::syntax::Span;
 
@@ -143,28 +143,6 @@ pub const SHOW_RULE: ShowFn<SvgAsset> = |elem, engine, styles| {
         output(elem, styles),
     )
 };
-
-/// The `id` field's value: leave the root untouched, derive a stable id from
-/// the source content hash, or use a fixed string.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SvgId {
-    None,
-    Auto,
-    Fixed(EcoString),
-}
-
-cast! {
-    SvgId,
-    self => match self {
-        Self::None => NoneValue.into_value(),
-        Self::Auto => AutoValue.into_value(),
-        Self::Fixed(v) => v.into_value(),
-    },
-    _v: NoneValue => Self::None,
-    _v: AutoValue => Self::Auto,
-    v: EcoString => Self::Fixed(v),
-}
 
 /// Minify the source (unless `minify: false`) and inject the requested root
 /// `id`. When neither transformation applies the bytes pass through verbatim —

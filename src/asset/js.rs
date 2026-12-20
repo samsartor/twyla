@@ -64,12 +64,13 @@ use rolldown_plugin::{
 };
 use typst::diag::{HintedStrResult, HintedString};
 use typst::foundations::{
-    Array, Bytes, Cast, Content, Dict, Packed, ShowFn, Smart, Str, StyleChain, Value, cast, elem,
-    func, scope,
+    Array, Bytes, Content, Dict, Packed, ShowFn, Smart, Str, StyleChain, Value, cast, elem, func,
+    scope,
 };
 use typst::loading::{Encoding, Readable};
 use typst::syntax::VirtualRoot;
 
+pub use twyla_core::asset::js::{Format, GroupBuilt, JsOptions, Platform};
 use super::{
     AssetInput, AssetSpec, Built, Companion, CompanionKind, OutputReq, decode, decode_empty,
     emit_or_request, introspect_asset, resolve_or_request, resolve_path, sha256,
@@ -433,56 +434,12 @@ pub const SHOW_RULE: ShowFn<JsAsset> = |elem, engine, styles| {
     emit_or_request(engine, spec(elem, styles), elem.span(), Ok(OutputReq::Auto))
 };
 
-/// `format`: what kind of script to produce.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Format {
-    /// An ES module.
-    Esm,
-    /// An immediately-invoked function expression: a classic script.
-    Iife,
-}
-
-/// `platform`: the environment the bundle runs in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Platform {
-    Browser,
-    Node,
-    Neutral,
-}
-
-impl From<Platform> for rolldown::Platform {
-    fn from(value: Platform) -> Self {
-        match value {
-            Platform::Browser => Self::Browser,
-            Platform::Node => Self::Node,
-            Platform::Neutral => Self::Neutral,
-        }
+fn to_rolldown_platform(value: Platform) -> rolldown::Platform {
+    match value {
+        Platform::Browser => rolldown::Platform::Browser,
+        Platform::Node => rolldown::Platform::Node,
+        Platform::Neutral => rolldown::Platform::Neutral,
     }
-}
-
-/// Every `asset.js` option except the entry, normalized at spec time to the
-/// plain strings rolldown takes (typst values already JSON-encoded), so it's
-/// hashable and comparable. Entries with equal options can share a build
-/// ([`build_group`]).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct JsOptions {
-    pub minify: bool,
-    pub sourcemap: bool,
-    pub target: Option<EcoString>,
-    pub format: Format,
-    /// Resolved from `Smart`: always `false` for `iife`.
-    pub split: bool,
-    pub platform: Platform,
-    pub external: Vec<EcoString>,
-    /// Flattened `define`: dotted key → JSON-encoded leaf, in dict order.
-    pub define: Vec<(EcoString, EcoString)>,
-    /// Virtual module specifier → its JSON source.
-    pub modules: Vec<(EcoString, EcoString)>,
-    /// Global name → (module specifier, export name; `None` = default).
-    pub inject: Vec<(EcoString, EcoString, Option<EcoString>)>,
 }
 
 /// An `inject` value: a specifier (its default export) or
@@ -611,18 +568,6 @@ fn json(value: &Value) -> HintedStrResult<EcoString> {
 // ---------------------------------------------------------------------------
 // Building
 // ---------------------------------------------------------------------------
-
-/// Every `asset.js` entry of one group, built together: each entry's
-/// [`Built`] (in input order), or the errors that failed the whole group.
-/// Warnings are kept on failure too.
-pub(crate) struct GroupBuilt {
-    pub result: Result<Vec<Built>, Vec<String>>,
-    /// Rendered rolldown warnings (`file:line` and a code frame).
-    pub warnings: Vec<String>,
-    /// rolldown builds run: one per `tsconfig.json` governing the entries
-    /// (normally one).
-    pub rolldown_builds: usize,
-}
 
 /// Build a group of `asset.js` entries (absolute paths inside `ctx.root`)
 /// that share one set of `options`: one rolldown build, so modules they
@@ -991,7 +936,7 @@ fn new_resolver(
     Arc::new(rolldown_resolver::Resolver::new(
         fs,
         root.to_path_buf(),
-        rolldown::Platform::from(options.platform),
+        to_rolldown_platform(options.platform),
         &tsconfig,
         resolve_options,
     ))
@@ -1009,7 +954,7 @@ async fn bundle(
 ) -> Result<GroupOutput, Vec<String>> {
     let root = &ctx.root;
     let render = |diag: &BuildDiagnostic| render_diagnostic(root, diag);
-    let platform = rolldown::Platform::from(options.platform);
+    let platform = to_rolldown_platform(options.platform);
     let input = entries
         .iter()
         .map(|entry| InputItem {
@@ -2021,7 +1966,7 @@ impl TwylaPlugin {
                 // need no escaping in a JS string.
                 use base64::Engine as _;
                 let bytes = read()?;
-                let mime = crate::serve::mime_for(path).replace(' ', "");
+                let mime = twyla_core::mime::mime_for(path).replace(' ', "");
                 let mut code = String::with_capacity(bytes.len() / 3 * 4 + mime.len() + 64);
                 code.push_str("export default \"data:");
                 code.push_str(&mime);
@@ -2042,7 +1987,7 @@ impl TwylaPlugin {
                     .open(&admitted)
                     .and_then(|file| file.finish())
                     .map_err(|err| format!("can't read `{shown}?url`: {err}"))?;
-                let built = super::file::copied(admitted.clone(), hash);
+                let built = twyla_core::asset::file::copied(admitted.clone(), hash);
                 let output_path = self.ctx.default_asset_output(&built);
                 let url = self.ctx.asset_url(&output_path);
                 self.urls.lock().unwrap().insert(

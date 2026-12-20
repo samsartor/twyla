@@ -20,10 +20,10 @@ use crate::ledger::DepRecorder;
 use crate::project::TwylaContext;
 use crate::render::Emit;
 use ecow::{eco_format, eco_vec};
+use twyla_core::asset_methods;
+pub use twyla_core::asset::sass::{Format, Syntax};
 use typst::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
-use typst::foundations::{
-    AutoValue, Bytes, Cast, Packed, ShowFn, StyleChain, cast, elem, func, scope,
-};
+use typst::foundations::{Bytes, Packed, ShowFn, StyleChain, elem, func, scope};
 use typst::loading::Encoding;
 use typst::syntax::Span;
 
@@ -118,7 +118,8 @@ pub(crate) fn build(
                 Some("sass") => Syntax::Sass,
                 _ => Syntax::Scss,
             };
-            let mut options = options.input_syntax(format.explicit().unwrap_or(detected).into());
+            let mut options =
+                options.input_syntax(to_grass_syntax(format.explicit().unwrap_or(detected)));
             if let Some(parent) = path.parent() {
                 options = options.load_path(parent);
             }
@@ -128,18 +129,19 @@ pub(crate) fn build(
         // Imports are rooted at the project root, a stable and unsurprising
         // base for an otherwise location-free source.
         AssetSource::Bytes(bytes) => {
-            let syntax: grass::InputSyntax = format
-                .explicit()
-                .ok_or_else(|| {
-                    eco_vec![
-                        SourceDiagnostic::error(
-                            span,
-                            "sass byte sources require an explicit `format`"
-                        )
-                        .with_hint("set `format: \"scss\"` or `format: \"sass\"`")
-                    ]
-                })?
-                .into();
+            let syntax = to_grass_syntax(
+                format
+                    .explicit()
+                    .ok_or_else(|| {
+                        eco_vec![
+                            SourceDiagnostic::error(
+                                span,
+                                "sass byte sources require an explicit `format`"
+                            )
+                            .with_hint("set `format: \"scss\"` or `format: \"sass\"`")
+                        ]
+                    })?,
+            );
             let src = std::str::from_utf8(bytes)
                 .map_err(|err| {
                     eco_vec![SourceDiagnostic::error(
@@ -167,52 +169,10 @@ pub(crate) fn build(
     })
 }
 
-/// Sass input syntax selection: infer it from a file extension, or specify it
-/// explicitly. Inline bytes cannot use [`Auto`](Self::Auto).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Format {
-    /// Infer syntax from the source file's extension.
-    Auto,
-    /// Use an explicit input syntax.
-    Explicit(Syntax),
-}
-
-cast! {
-    Format,
-    self => match self {
-        Self::Auto => AutoValue.into_value(),
-        Self::Explicit(v) => v.into_value(),
-    },
-    _v: AutoValue => Self::Auto,
-    v: Syntax => Self::Explicit(v),
-}
-
-impl Format {
-    fn explicit(self) -> Option<Syntax> {
-        match self {
-            Self::Auto => None,
-            Self::Explicit(syntax) => Some(syntax),
-        }
-    }
-}
-
-/// An explicitly selected Sass input syntax.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Syntax {
-    /// Indented Sass syntax (`.sass`).
-    Sass,
-    /// Brace-and-semicolon SCSS syntax (`.scss`).
-    Scss,
-}
-
-impl From<Syntax> for grass::InputSyntax {
-    fn from(value: Syntax) -> Self {
-        match value {
-            Syntax::Sass => Self::Sass,
-            Syntax::Scss => Self::Scss,
-        }
+fn to_grass_syntax(value: Syntax) -> grass::InputSyntax {
+    match value {
+        Syntax::Sass => grass::InputSyntax::Sass,
+        Syntax::Scss => grass::InputSyntax::Scss,
     }
 }
 

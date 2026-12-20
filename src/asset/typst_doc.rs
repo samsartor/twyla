@@ -47,34 +47,28 @@
 //! (`diag_sources`), so rendering a snippet never loads a sub-document file
 //! into the live world's persistent `FileStore`.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::path::Path;
+use std::sync::{Arc, LazyLock};
 
 use super::{AssetSpec, Built, OutputReq, emit_or_request, sha256};
 use crate::ledger::DepRecorder;
 use crate::project::TwylaContext;
-use crate::render::{Emit, locate_package};
-use comemo::Track;
-use comemo::Tracked;
+use crate::render::Emit;
+use comemo::{Track, Tracked};
 use ecow::{EcoString, eco_format, eco_vec};
-use typst::diag::{
-    FileError, FileResult, HintedStrResult, PackageResult, SourceDiagnostic, SourceResult, Warned,
-};
+use twyla_core::asset_methods;
+pub use twyla_core::asset::typst_doc::{Format, TypstInput, TypstSource};
+use twyla_core::packages::RecordingWorld;
+use typst::diag::{HintedStrResult, SourceDiagnostic, SourceResult, Warned};
 use typst::foundations::{
-    Bytes, Cast, Content, Datetime, Duration, Packed, PathOrStr, ShowFn, StyleChain, cast, elem,
-    func, scope,
+    Bytes, Content, Output, Packed, ShowFn, StyleChain, Target, TargetElem, elem, func, scope,
 };
-use typst::foundations::{Output, Target, TargetElem};
 use typst::layout::Abs;
 use typst::loading::Encoding;
-use typst::syntax::package::PackageSpec;
 use typst::syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 use typst_html::HtmlDocument;
-use typst_kit::files::FsRoot;
 use typst_kit::packages::SystemPackages;
 use typst_layout::PagedDocument;
 use typst_library::Feature;
@@ -169,110 +163,6 @@ pub const SHOW_RULE: ShowFn<TypstAsset> = |elem, engine, styles| {
     )
 };
 
-/// The `source` field's value: a path to a project `.typ` file, or an inline
-/// `content` value. A string casts to [`Path`](Self::Path) (a path, *not* text
-/// content); any other content casts to [`Content`](Self::Content).
-#[derive(Debug, Clone, PartialEq, Hash)]
-pub enum TypstSource {
-    /// A path to a `.typ` file, resolved relative to the calling file.
-    Path(PathOrStr),
-    /// An inline content value.
-    Content(Content),
-}
-
-cast! {
-    TypstSource,
-    self => match self {
-        Self::Path(v) => v.into_value(),
-        Self::Content(v) => v.into_value(),
-    },
-    // `PathOrStr` captures strings/paths first, so a string argument is a path
-    // (not auto-coerced to text content); everything else content-y is content.
-    v: PathOrStr => Self::Path(v),
-    v: Content => Self::Content(v),
-}
-
-/// The resolved document source carried in [`AssetSpec::Typst`]: a project file
-/// id, or a captured content value (content-addressed, like
-/// [`AssetSpec::Raw`](super::AssetSpec::Raw) bytes).
-#[derive(Debug, Clone, Hash)]
-pub enum TypstInput {
-    /// A project `.typ` file, compiled as `main` (read + watched).
-    File(FileId),
-    /// An inline content value, compiled through a synthetic `main`.
-    Content(Content),
-}
-
-/// Content-addressed: two inline contents are the same input iff their
-/// typst hashes are equal. Typst's own `Content` equality is much looser than
-/// its `Hash` (it skips each element's location, label and span, among
-/// others), so a derived `PartialEq` would let two specs that hash apart
-/// compare equal. That breaks every map keyed by [`AssetSpec`]: a lookup
-/// could land on an *equal* entry for a different spec (a bucket-tag
-/// collision is enough), skip the build, and leave the spec unresolved in
-/// the hash-keyed introspector — shipping a pending URL.
-impl PartialEq for TypstInput {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::File(a), Self::File(b)) => a == b,
-            (Self::Content(a), Self::Content(b)) => {
-                typst_utils::hash128(a) == typst_utils::hash128(b)
-            }
-            _ => false,
-        }
-    }
-}
-
-/// A file serializes as its stable id. Inline content has no stable
-/// serialization (its typst hash covers vtable addresses and interned
-/// spans), so it serializes as an explicit placeholder carrying that
-/// process-local hash: enough to keep distinct contents' cache entries apart
-/// within one run, never meaningful in another. Such a spec is
-/// [unstable](super::AssetSpec::is_stable), and the cache never loads one
-/// back.
-impl serde::Serialize for TypstInput {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = s.serialize_map(Some(1))?;
-        match self {
-            Self::File(id) => map.serialize_entry("file", &super::StableFileId(*id))?,
-            Self::Content(content) => map.serialize_entry(
-                "content",
-                &serde_json::json!({
-                    "unstable-hash": format!("{:032x}", typst_utils::hash128(content)),
-                }),
-            )?,
-        }
-        map.end()
-    }
-}
-
-/// Output format for a compiled typst asset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Format {
-    /// Scalable vector graphics (pages laid out, merged into one SVG).
-    Svg,
-    /// Raster PNG (rendered at `ppi` pixels per inch, pages stacked).
-    Png,
-    /// PDF document.
-    Pdf,
-    /// HTML document, compiled like the site's own pages.
-    Html,
-}
-
-impl Format {
-    /// The output file extension (also the static server's Content-Type key).
-    fn ext(self) -> &'static str {
-        match self {
-            Format::Svg => "svg",
-            Format::Png => "png",
-            Format::Pdf => "pdf",
-            Format::Html => "html",
-        }
-    }
-}
-
 /// Compile a typst document and serialize it to `format`.
 ///
 /// Runs in-process against a **stock** [`Library`] (no twyla builtins), with
@@ -321,17 +211,15 @@ pub(crate) fn build(
         }
     };
 
-    let subworld = TypstWorld {
+    let subworld = RecordingWorld::new(
         world,
-        library: stock_library(),
+        stock_library(),
         main_id,
         main_src,
-        root: &ctx.root,
+        &ctx.root,
         packages,
         rec,
-        loaded: Mutex::new(HashMap::new()),
-        located: Mutex::new(HashMap::new()),
-    };
+    );
 
     let mut sub_warnings = Vec::new();
     let result = serialize(
@@ -387,7 +275,7 @@ pub(crate) fn build(
 /// Compile the sub-document and serialize it to `format`. The sub-compile's
 /// warnings go to `warnings`.
 fn serialize(
-    world: &TypstWorld,
+    world: &RecordingWorld,
     content: Option<&Content>,
     format: Format,
     ppi: i64,
@@ -467,7 +355,10 @@ fn stock_library() -> Arc<LazyHash<Library>> {
 
 /// Compile the sub-document: the world's `main`, or already-evaluated
 /// `content`.
-fn compile<T: Output>(world: &TypstWorld, content: Option<&Content>) -> Warned<SourceResult<T>> {
+fn compile<T: Output>(
+    world: &RecordingWorld,
+    content: Option<&Content>,
+) -> Warned<SourceResult<T>> {
     match content {
         Some(content) => compile_content(world, content),
         None => typst::compile::<T>(world),
@@ -559,195 +450,4 @@ fn err_at(span: Span, msg: impl std::fmt::Display) -> ecow::EcoVec<SourceDiagnos
         span,
         EcoString::from(msg.to_string())
     )]
-}
-
-/// A recording [`World`] with no meaningful `main`, for loading files *outside*
-/// a compile — `asset.image`'s vector rasterization hands it to
-/// [`SvgImage::with_fonts_images`](typst::visualize::SvgImage::with_fonts_images)
-/// so an SVG's linked images are read through `rec` (and join the asset's
-/// deps) instead of the live world's `FileStore`. Library, fonts and date
-/// delegate to the live `world`.
-pub(crate) fn file_world<'a>(
-    world: Tracked<'a, dyn World + 'a>,
-    ctx: &'a TwylaContext,
-    packages: &'a SystemPackages,
-    rec: &'a DepRecorder,
-) -> TypstWorld<'a> {
-    let main = Source::detached("");
-    TypstWorld {
-        library: Arc::new(world.library().clone()),
-        world,
-        main_id: main.id(),
-        main_src: Some(main),
-        root: &ctx.root,
-        packages,
-        rec,
-        loaded: Mutex::new(HashMap::new()),
-        located: Mutex::new(HashMap::new()),
-    }
-}
-
-/// A [`World`] for an `asset.typst` sub-compile: serves a stock library + a
-/// `main` (a synthetic source for inline content, or the real project file for
-/// a path source), reads project and package files itself through the
-/// recorder, and delegates fonts and the date to the live world.
-///
-/// Owns the stock library (it returns a reference, so it can't be borrowed
-/// across the `Tracked` boundary — the same reason `SnippetWorld` clones). The
-/// font book is read off the live world per call.
-pub(crate) struct TypstWorld<'a> {
-    world: Tracked<'a, dyn World + 'a>,
-    library: Arc<LazyHash<Library>>,
-    main_id: FileId,
-    /// `Some` for an inline-content compile (the synthetic main); `None` for a
-    /// path source (the real file is read like any other project file).
-    main_src: Option<Source>,
-    /// The project root project-file ids resolve against.
-    root: &'a Path,
-    /// Where package-file ids resolve (see [`locate_package`]).
-    packages: &'a SystemPackages,
-    rec: &'a DepRecorder,
-    /// Files loaded so far, so each is read (and recorded) once per build —
-    /// typst asks for the same file many times. Dropped with the sub-world
-    /// when the build ends.
-    loaded: Mutex<HashMap<FileId, FileResult<Loaded>>>,
-    /// Package roots looked up so far, so each lookup is recorded once.
-    located: Mutex<HashMap<PackageSpec, PackageResult<FsRoot>>>,
-}
-
-/// A loaded file: its bytes, and its parsed source once asked for.
-#[derive(Clone)]
-struct Loaded {
-    bytes: Bytes,
-    source: Option<Source>,
-}
-
-impl TypstWorld<'_> {
-    /// Where file `id` lives on disk. A package id first looks the package
-    /// up, recording the lookup.
-    fn path(&self, id: FileId) -> FileResult<PathBuf> {
-        match id.root() {
-            VirtualRoot::Project => Ok(self.root.join(id.vpath().get_without_slash())),
-            VirtualRoot::Package(spec) => {
-                let mut located = self.located.lock().unwrap();
-                let root = located.entry(spec.clone()).or_insert_with(|| {
-                    locate_package(self.packages, spec, &mut |dep| self.rec.ingest([dep]))
-                });
-                root.clone()?.resolve(id.vpath())
-            }
-        }
-    }
-
-    /// Load a file through the recorder, once per build.
-    fn load(&self, id: FileId, as_source: bool) -> FileResult<Loaded> {
-        let mut loaded = self.loaded.lock().unwrap();
-        let entry = loaded.entry(id).or_insert_with(|| {
-            let path = self.path(id)?;
-            self.rec
-                .read(&path)
-                .map(|bytes| Loaded {
-                    bytes: Bytes::new(bytes),
-                    source: None,
-                })
-                .map_err(|err| FileError::from_io(err, &path))
-        });
-        if as_source
-            && let Ok(file) = entry
-            && file.source.is_none()
-        {
-            let text = std::str::from_utf8(&file.bytes).map_err(|_| FileError::InvalidUtf8)?;
-            file.source = Some(Source::new(id, text.into()));
-        }
-        entry.clone()
-    }
-
-    /// Push the source of every file `diags` point into (their spans, hints
-    /// and traces) that this build loaded, parsing it if it was only loaded
-    /// as bytes. Files that failed to load (and so can't be pointed into)
-    /// are skipped.
-    fn capture_sources<'d>(
-        &self,
-        diags: impl Iterator<Item = &'d SourceDiagnostic>,
-        out: &mut Vec<Source>,
-    ) {
-        for diag in diags {
-            let spans = std::iter::once(diag.span)
-                .chain(diag.hints.iter().map(|hint| hint.span))
-                .chain(diag.trace.iter().map(|point| point.span.into()));
-            for id in spans.filter_map(|span| span.id()) {
-                if out.iter().any(|source| source.id() == id) {
-                    continue;
-                }
-                let source = match &self.main_src {
-                    Some(src) if id == self.main_id => Some(src.clone()),
-                    _ => match self.loaded.lock().unwrap().get(&id) {
-                        Some(Ok(file)) => file.source.clone().or_else(|| {
-                            let text = std::str::from_utf8(&file.bytes).ok()?;
-                            Some(Source::new(id, text.into()))
-                        }),
-                        _ => None,
-                    },
-                };
-                out.extend(source);
-            }
-        }
-    }
-}
-
-impl World for TypstWorld<'_> {
-    fn library(&self) -> &LazyHash<Library> {
-        &self.library
-    }
-    fn book(&self) -> &LazyHash<FontBook> {
-        self.world.book()
-    }
-    fn main(&self) -> FileId {
-        self.main_id
-    }
-    fn source(&self, id: FileId) -> FileResult<Source> {
-        if id == self.main_id
-            && let Some(src) = &self.main_src
-        {
-            return Ok(src.clone());
-        }
-        Ok(self.load(id, true)?.source.expect("parsed by load"))
-    }
-    fn file(&self, id: FileId) -> FileResult<Bytes> {
-        if id == self.main_id
-            && let Some(src) = &self.main_src
-        {
-            return Ok(Bytes::new(src.text().as_bytes().to_vec()));
-        }
-        Ok(self.load(id, false)?.bytes)
-    }
-    fn font(&self, index: usize) -> Option<Font> {
-        self.world.font(index)
-    }
-    fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
-        self.world.today(offset)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::TypstInput;
-    use typst::foundations::Content;
-    use typst::syntax::Source;
-    use typst::text::TextElem;
-
-    /// Typst's `Content` equality ignores spans (and locations, labels…) but
-    /// its hash doesn't: inline-content inputs must follow the hash, or the
-    /// asset maps' `Eq`/`Hash` disagree.
-    #[test]
-    fn inline_content_inputs_compare_by_hash() {
-        let source = Source::detached("x");
-        let s1 = source.root().span();
-        let s2 = source.root().children().next().unwrap().span();
-        assert_ne!(s1, s2);
-        let a: Content = TextElem::packed("x").spanned(s1);
-        let b: Content = TextElem::packed("x").spanned(s2);
-        assert_eq!(a, b, "typst's own equality is span-blind");
-        assert_ne!(TypstInput::Content(a.clone()), TypstInput::Content(b));
-        assert_eq!(TypstInput::Content(a.clone()), TypstInput::Content(a));
-    }
 }

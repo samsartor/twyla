@@ -77,7 +77,7 @@ mod tests {
             meta: None,
         }))
         .unwrap();
-        for out in ctx.static_outputs().unwrap() {
+        for out in crate::render::static_outputs(&ctx).unwrap() {
             all.insert_unique(out).unwrap();
         }
         let m = twyla(&Outputs { all });

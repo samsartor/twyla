@@ -53,11 +53,11 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use twyla_core::emit::{create_new, replace_via_temp, run_name};
 use typst::diag::SourceDiagnostic;
 
 use crate::asset::{AssetSpec, Built, Companion, CompanionKind};
@@ -447,74 +447,6 @@ impl Cache {
         let _ = self.ready.set(());
         Ok(())
     }
-}
-
-/// Replace `dest` by filling a fresh temporary file next to it and renaming
-/// that over `dest`, so a reader sees the old file or the new one, never a
-/// partial one, and the old file is never opened for writing.
-///
-/// `fill` must create the temporary file exclusively (with [`create_new`]
-/// or a hard link), failing with [`io::ErrorKind::AlreadyExists`] if the
-/// name is taken: a file there (a stray temp from a crashed run, or a site
-/// output that happens to look like one) is never truncated or deleted, just
-/// skipped for another name.
-pub(crate) fn replace_via_temp(
-    dest: &Path,
-    mut fill: impl FnMut(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    let dir = dest.parent().unwrap_or(Path::new("."));
-    let mut attempts = 0;
-    loop {
-        let tmp = temp_path(dir);
-        match fill(&tmp) {
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempts < 8 => {
-                attempts += 1;
-            }
-            Err(err) => {
-                // Only a file this call created; `AlreadyExists` means
-                // `fill` created nothing.
-                if err.kind() != io::ErrorKind::AlreadyExists {
-                    let _ = fs::remove_file(&tmp);
-                }
-                return Err(err);
-            }
-            Ok(()) => {
-                let renamed = fs::rename(&tmp, dest);
-                if renamed.is_err() {
-                    let _ = fs::remove_file(&tmp);
-                }
-                return renamed;
-            }
-        }
-    }
-}
-
-/// Create a file that must not exist yet (see [`replace_via_temp`]).
-pub(crate) fn create_new(path: &Path) -> io::Result<fs::File> {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
-/// A fresh temporary name in `dir`: the process id, a per-process random
-/// nonce (so a reused pid doesn't retrace a crashed run's names), and a
-/// counter.
-fn temp_path(dir: &Path) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".tmp-{}-{n}", run_name()))
-}
-
-/// This process's name for itself, unique across processes: the pid and a
-/// random nonce (so a reused pid doesn't retrace a dead process's names).
-fn run_name() -> &'static str {
-    use std::hash::{BuildHasher, RandomState};
-    static NAME: OnceLock<String> = OnceLock::new();
-    NAME.get_or_init(|| {
-        let nonce = RandomState::new().hash_one(std::process::id());
-        format!("{}-{nonce:016x}", std::process::id())
-    })
 }
 
 /// Restart `path`'s [`GRACE`] period. Best effort.

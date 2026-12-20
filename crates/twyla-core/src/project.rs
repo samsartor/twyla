@@ -15,8 +15,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::watch::{EntryKind, Stamp};
-use crate::{asset, render::Output};
+use twyla_watch::watch::{EntryKind, Stamp};
+
+use crate::asset;
 
 /// Everything a twyla command needs to operate on a project. Cheap to
 /// clone — paths are owned `PathBuf`s, no heavy state.
@@ -32,20 +33,18 @@ pub struct TwylaContext {
     pub base_url: Option<String>,
     /// Expose the `twyla-reflect` reflection module to documents (the
     /// `--reflect` / `TWYLA_REFLECT` opt-in). Lets twyla's own reference site
-    /// introspect twyla's native builtins; off for normal site builds. See
-    /// [`crate::reflect`].
+    /// introspect twyla's native builtins; off for normal site builds.
     pub reflect: bool,
     /// Compile every `typ`/`example` code block in the site as a throwaway
     /// one-page site and fail the build if any don't compile (the
-    /// `--test-examples` / `TWYLA_TEST_EXAMPLES` opt-in). See [`crate::examples`].
+    /// `--test-examples` / `TWYLA_TEST_EXAMPLES` opt-in).
     pub test_examples: bool,
     /// Where local packages (`@local/…`, or any package installed by hand)
     /// are looked up, like typst's `--package-path`. `None`: the system
     /// default, `$XDG_DATA_HOME/typst/packages` or its platform equivalent.
-    /// See [`crate::render::system_packages`].
+    /// See [`crate::packages::system_packages`].
     pub package_dir: Option<PathBuf>,
-    /// The on-disk asset cache ([`crate::cache`]):
-    /// `<root>/.twyla/cache` by default.
+    /// The on-disk asset cache: `<root>/.twyla/cache` by default.
     pub cache_dir: PathBuf,
 }
 
@@ -54,7 +53,7 @@ pub struct TwylaContext {
 /// `base_url` (absolute) or `/` (relative). Pure function of its inputs, so it
 /// backs both [`TwylaContext::document_url`] and `document.url()`'s on-chain
 /// computation (which has `base_url` but no `TwylaContext`).
-pub(crate) fn build_document_url(base_url: Option<&str>, output: &str) -> String {
+pub fn build_document_url(base_url: Option<&str>, output: &str) -> String {
     let path = output.strip_suffix("index.html").unwrap_or(output);
     match base_url {
         Some(base) => format!(
@@ -74,13 +73,13 @@ pub(crate) fn build_document_url(base_url: Option<&str>, output: &str) -> String
 /// boundary — the `document.output` field and the `output` field of each
 /// `documents()` entry — mirroring how a URL is root-absolute. Idempotent if a
 /// slash is already present.
-pub(crate) fn present_output(output: &str) -> String {
+pub fn present_output(output: &str) -> String {
     format!("/{}", output.trim_start_matches('/'))
 }
 
 /// Normalize a relative path into a `/`-separated, no-leading-slash manifest
-/// key — the form [`crate::html::resolve`] and the output manifests share.
-pub(crate) fn path_key(p: &Path) -> String {
+/// key — the form HTML link resolution and the output manifests share.
+pub fn path_key(p: &Path) -> String {
     p.components()
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
@@ -175,12 +174,11 @@ impl TwylaContext {
     /// and every file under `static/` — plus what the walk *observed* along
     /// the way, so `serve` can watch exactly those paths.
     ///
-    /// `serve` hands this one scan to
-    /// [`compile_bundle_with`](crate::render::RenderWorld::compile_bundle_with)
-    /// *and* uses it for the watch set, so the two can't disagree about which
-    /// directories existed. Never fails outright: on an error the scan keeps
-    /// walking, records the first error, and still reports everything it saw,
-    /// so a broken subdirectory stays watched and fixing it is noticed.
+    /// `serve` hands this one scan to the bundle compiler *and* uses it for the
+    /// watch set, so the two can't disagree about which directories existed.
+    /// Never fails outright: on an error the scan keeps walking, records the
+    /// first error, and still reports everything it saw, so a broken
+    /// subdirectory stays watched and fixing it is noticed.
     pub fn scan_content(&self) -> ContentScan {
         let mut scan = ContentScan::default();
         let mut errors = Vec::new();
@@ -213,9 +211,9 @@ impl TwylaContext {
         scan
     }
 
-    /// Every file under `static/` as an [`Output::Static`]. A missing
-    /// `static/` yields nothing.
-    pub fn static_outputs(&self) -> Result<Vec<Output>, String> {
+    /// Every file under `static/` as `(key, source_path)` pairs, sorted by
+    /// source path. A missing `static/` yields nothing.
+    pub fn static_files(&self) -> Result<Vec<(String, PathBuf)>, String> {
         let static_dir = self.static_dir();
         let (mut files, mut errors) = (Vec::new(), Vec::new());
         if static_dir.is_dir() {
@@ -233,15 +231,15 @@ impl TwylaContext {
         files.sort();
         Ok(files
             .iter()
-            .filter_map(|path| self.static_output(path))
+            .filter_map(|path| self.static_entry(path))
             .collect())
     }
 
-    /// One `static/` file as an [`Output::Static`], keyed by its root-relative
+    /// One `static/` file as `(key, source_path)`, keyed by its root-relative
     /// `/`-separated path (`static/site.css` → `site.css`).
-    pub fn static_output(&self, path: &Path) -> Option<Output> {
+    pub fn static_entry(&self, path: &Path) -> Option<(String, PathBuf)> {
         let rel = path.strip_prefix(self.static_dir()).ok()?;
-        Some(Output::Static(path_key(rel), path.to_path_buf()))
+        Some((path_key(rel), path.to_path_buf()))
     }
 
     /// Bundle-relative directory compiled HTML files are emitted into, e.g.
@@ -276,7 +274,7 @@ impl TwylaContext {
 
     /// The project's single source of truth for resolving an explicit
     /// `document(output: ..)` string to a bundle-relative output path
-    /// (`/`-separated, no leading slash — the [`Output`] map key form).
+    /// (`/`-separated, no leading slash — the output map key form).
     ///
     /// A leading `/` means **bundle-root-absolute** (`"/feed.xml"` → `feed.xml`),
     /// matching Typst's own path idiom; the `anchor` is then irrelevant.
@@ -293,9 +291,9 @@ impl TwylaContext {
     ///
     /// Associated (no `self`): the two anchors are derived elsewhere — the
     /// source's folder stem ([`resolve_document_output`](Self::resolve_document_output))
-    /// and the parent page's output dir (on the style chain, in
-    /// [`crate::document`]) — but the `/`-vs-relative convention lives only here.
-    pub(crate) fn resolve_output(
+    /// and the parent page's output dir (on the style chain) — but the
+    /// `/`-vs-relative convention lives only here.
+    pub fn resolve_output(
         anchor: Option<&str>,
         raw: &str,
     ) -> Result<Option<String>, String> {
@@ -350,8 +348,8 @@ impl TwylaContext {
     }
 
     /// The default `kind` for a page, used when it doesn't set `document.kind`.
-    /// Drives both the harvested metadata (in [`crate::compile`]) and the
-    /// `convert` draft's `{kind}-template` import.
+    /// Drives both the harvested metadata and the `convert` draft's
+    /// `{kind}-template` import.
     ///
     /// Keyed on the *source* path (root- or content-relative `.typ`), because
     /// the discriminator is the filename — `main.typ` is a directory index, a

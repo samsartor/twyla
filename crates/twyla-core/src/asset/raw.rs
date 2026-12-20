@@ -2,9 +2,10 @@
 //! content-addressed by the data itself.
 
 use super::{AssetSpec, Built, OutputReq, emit_or_request, sha256};
+use crate::emit::Emit;
 use ecow::EcoString;
-use typst::diag::HintedStrResult;
-use typst::foundations::{Bytes, Packed, ShowFn, Str, StyleChain, cast, elem, func, scope};
+use typst_library::diag::HintedStrResult;
+use typst_library::foundations::{Bytes, Packed, ShowFn, Str, StyleChain, cast, elem, func, scope};
 
 /// Emit inline data verbatim as an asset.
 ///
@@ -58,7 +59,7 @@ pub enum RawData {
 }
 
 impl RawData {
-    fn into_bytes(self) -> Bytes {
+    pub fn into_bytes(self) -> Bytes {
         match self {
             Self::Str(value) => Bytes::new(value.as_str().as_bytes().to_vec()),
             Self::Bytes(value) => value,
@@ -80,12 +81,12 @@ cast! {
 /// inline in (or derived from) the source, which the typst `World` already
 /// tracks, and the spec is keyed by the bytes' content, so any change yields a
 /// different spec rather than needing revalidation.
-pub(crate) fn build(bytes: Bytes, ext: Option<EcoString>) -> Built {
+pub fn build(bytes: Bytes, ext: Option<EcoString>) -> Built {
     Built {
         sha256: sha256(&bytes),
         ext: ext.map(|e| e.to_string()),
         stem: None,
-        emit: crate::render::Emit::Bytes(bytes),
+        emit: Emit::Bytes(bytes),
         dimensions: None,
         elem_id: None,
         output_path: None,
