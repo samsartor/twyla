@@ -1,27 +1,406 @@
-//! Asset system facade and Typst `asset` module registration.
+//! Asset system facade, introspection/request protocol, and Typst `asset`
+//! module registration.
 //!
-//! Shared concrete asset data types, specs, option types, results, the
-//! introspection/request protocol, [`twyla_core::asset_methods!`], and the
-//! lightweight `file`/`raw` assets live in [`twyla_core::asset`]. Each
-//! heavyweight processor (`sass`, `svg`, `image`, `typst_doc`, `js`) lives in
-//! its own crate (`twyla-asset-*`) and is re-exported here to preserve
-//! existing paths.
+//! Shared build primitives (`AssetInput`, `AssetSource`, `Built`, `Companion`,
+//! `decode`, `sha256`, and lightweight `file`/`raw` builds) live in
+//! [`twyla_core::asset`]. Heavyweight processor implementations live in
+//! `twyla-asset-*`; their Typst element bindings (`asset.file`, `asset.sass`,
+//! `asset.svg`, `asset.image`, `asset.raw`, `asset.typst`, `asset.js`) and
+//! request/resolution types live here.
 
-pub(crate) use twyla_asset_image as image;
-pub(crate) use twyla_asset_js as js;
-pub(crate) use twyla_asset_sass as sass;
-pub(crate) use twyla_asset_svg as svg;
-pub(crate) use twyla_asset_typst as typst_doc;
-pub(crate) use twyla_core::asset::{file, raw};
+// `AssetSpec::Raw` carries `Bytes`, whose `Arc` refcount reads to clippy as
+// interior mutability — but the spec's `Hash`/`Eq` are purely content-based, so
+// it's a sound `HashMap` key (the same reason typst hashes `Bytes` freely).
+#![allow(clippy::mutable_key_type)]
+
+/// Generate the shared `.url()` / `.read()` contextual scope methods for an
+/// asset element. Every asset element behaves identically bar *how its spec is
+/// built* and how its `output` field is read, so each module supplies those:
+/// `$spec` is its `fn(&Packed<Elem>, StyleChain) -> HintedStrResult<AssetSpec>`
+/// (which folds in `#set` styles), `$output` is its output-field accessor, and
+/// `$default_encoding` is its `.read()` default (`Some(..)`
+/// for text-ish assets, `None` for binary like images).
+///
+/// Both methods build the spec, then resolve it through the introspector —
+/// `.url()` to a fingerprinted URL, `.read()` to the asset's bytes. They are
+/// contextual so they run during realization, when the introspector (and so the
+/// resolved asset) exists, rather than eagerly at eval. Types are fully
+/// qualified so the macro needs nothing imported at its call site beyond the
+/// `func`/`scope` attributes the element already uses.
+macro_rules! asset_methods {
+    ($this:ty, $spec:path, $output:path, $default_encoding:expr) => {
+        asset_methods!($this, $spec, $output, $default_encoding, extra {});
+    };
+    // The `extra { .. }` arm appends element-specific contextual methods to the
+    // one `#[scope]` impl (a type has exactly one scope, so extras can't live
+    // in a second impl at the call site) — e.g. `asset.svg`'s `elem-id()`.
+    ($this:ty, $spec:path, $output:path, $default_encoding:expr, extra { $($extra:item)* }) => {
+        #[scope]
+        impl $this {
+            /// The resolved, fingerprinted URL of this asset.
+            #[func(contextual)]
+            fn url(
+                engine: &mut ::typst_library::engine::Engine,
+                context: ::comemo::Tracked<::typst_library::foundations::Context>,
+                this: ::typst_library::foundations::Content,
+            ) -> ::typst_library::diag::HintedStrResult<::typst_library::foundations::Str> {
+                let elem = this.into_packed::<$this>().unwrap();
+                let styles = context.styles()?;
+                let spec = $spec(&elem, styles)?;
+                let output = $output(&elem, styles)?;
+                Ok($crate::asset::resolve_or_request(
+                    engine,
+                    spec,
+                    elem.span(),
+                    output,
+                ))
+            }
+
+            /// This asset's bytes, to inline instead of link.
+            /// Returns a UTF-8 `str` by default, raw `bytes` with
+            /// `encoding: none`, same as #link("https://typst.app/docs/reference/data-loading/read")[read].
+            #[func(contextual)]
+            fn read(
+                engine: &mut ::typst_library::engine::Engine,
+                context: ::comemo::Tracked<::typst_library::foundations::Context>,
+                this: ::typst_library::foundations::Content,
+                /// The encoding to read the asset with. If `{none}`, returns raw
+                /// bytes; otherwise the bytes are decoded as UTF-8 into a string.
+                #[named]
+                #[default($default_encoding)]
+                encoding: Option<::typst_library::loading::Encoding>,
+            ) -> ::typst_library::diag::HintedStrResult<::typst_library::loading::Readable> {
+                let elem = this.into_packed::<$this>().unwrap();
+                let spec = $spec(&elem, context.styles()?)?;
+                $crate::asset::read_or_request(engine, spec, elem.span(), encoding)
+            }
+
+            $($extra)*
+        }
+    };
+}
+pub(crate) mod file;
+pub(crate) mod image;
+pub(crate) mod js;
+pub(crate) mod raw;
+pub(crate) mod sass;
+pub(crate) mod svg;
+pub(crate) mod typst_doc;
+
+use std::hash::{Hash, Hasher};
+
+use comemo::Tracked;
+use ecow::{EcoString, EcoVec, eco_format, eco_vec};
+use iddqd::IdHashItem;
+use twyla_watch::ledger::Dep;
+use typst::foundations::{Binding, Module, Scope, Value};
+use typst::syntax::{Source, Span};
+use typst_library::diag::{HintedStrResult, HintedString, SourceDiagnostic, SourceResult};
+use typst_library::engine::Engine;
+use typst_library::foundations::{AutoValue, Content, Func, Repr, Str, cast, ty};
+use typst_library::introspection::{History, Introspect, Introspector};
+use typst_library::loading::{Encoding, Readable};
+use typst_utils::hash128;
 
 pub use twyla_core::asset::{
-    ASSET_PENDING, AssetInput, AssetReq, AssetReqIntrospect, AssetSource, AssetSpec, Built,
-    Companion, CompanionKind, OutputReq, Resolution, ResolvedAsset, ResolvedImage, StableFileId,
-    decode, decode_empty, emit_or_request, hash_spec, introspect_asset, read_or_request,
-    resolve_image_or_request, resolve_input, resolve_or_request, resolve_path, sha256,
+    ASSET_PENDING, AssetInput, AssetSource, AssetSpec, Built, Companion, CompanionKind,
+    StableFileId, decode, decode_empty, resolve_input, resolve_path, sha256,
 };
 
-use typst::foundations::{Binding, Module, Scope, Value};
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub enum OutputReq {
+    /// The user wants to read the asset bytes directly.
+    Read,
+    /// The user wants a URL/emission path, using the default/reuse policy.
+    Auto,
+    /// The user wants a specific bundle-relative output path.
+    Fixed(EcoString),
+    /// The user derives a bundle-relative output path from hash/ext/stem.
+    Derive(Func),
+}
+
+cast! {
+    OutputReq,
+    self => match self {
+        Self::Read => Value::None,
+        Self::Auto => AutoValue.into_value(),
+        Self::Fixed(v) => v.into_value(),
+        Self::Derive(v) => v.into_value(),
+    },
+    v: AutoValue => {
+        let _ = v;
+        Self::Auto
+    },
+    v: EcoString => Self::Fixed(v),
+    v: Func => Self::Derive(v),
+}
+
+/// A spec plus the call site that requested it, and its future output policy.
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct AssetReq {
+    pub spec: AssetSpec,
+    /// Carried so a failed build (missing file, sass error) can blame a real
+    /// source location instead of `<detached>`.
+    pub span: Span,
+    /// How the asset is going to be used.
+    pub outputs: Vec<OutputReq>,
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct AssetReqIntrospect(pub AssetReq);
+
+pub fn hash_spec(spec: &AssetSpec) -> u128 {
+    hash128(&("__twyla_asset__", &spec))
+}
+
+impl Introspect for AssetReqIntrospect {
+    type Output = Option<ResolvedAsset>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        let Some(Value::Dyn(value)) = Introspector::value(&*introspector, hash_spec(&self.0.spec))
+        else {
+            return None;
+        };
+        value.downcast().cloned()
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        // An asset's output is a pure function of its spec, so the realistic
+        // cause of non-convergence is a generator that derives the *spec* from
+        // something unstable (e.g. an asset whose contents depend on a counter).
+        SourceDiagnostic::warning(self.0.span, "this asset did not stabilize").with_hint(
+            "an asset's output should be a pure function of its source; resolving one whose \
+             inputs keep changing each pass cannot converge",
+        )
+    }
+}
+
+/// The resolve-or-request protocol every `asset.*` consumer obeys, in one
+/// place: [`introspect`](Engine::introspect) the spec through the resolver-backed
+/// introspector ([`AssetReqIntrospect`]). A **hit** returns the built
+/// [`ResolvedAsset`]; a **miss** returns `None` *and* records the request, so
+/// the compile loop builds it and a later iteration re-runs this against the
+/// now-populated introspector (that re-run is what makes the page converge).
+///
+/// `outputs` records how the caller intends to use the asset (a URL vs raw
+/// bytes) — carried for emission policy and per-request output paths. `span`
+/// blames a real source location when a build fails (missing file, sass error).
+pub fn introspect_asset(
+    engine: &mut Engine,
+    spec: AssetSpec,
+    span: Span,
+    outputs: Vec<OutputReq>,
+) -> Option<ResolvedAsset> {
+    engine.introspect(AssetReqIntrospect(AssetReq {
+        spec,
+        span,
+        outputs,
+    }))
+}
+
+/// Resolve a spec's URL, or request it (returns [`ASSET_PENDING`] on a miss).
+/// Shared by the asset elements' `.url()` and the native image rule.
+pub fn resolve_or_request(
+    engine: &mut Engine,
+    spec: AssetSpec,
+    span: Span,
+    output: OutputReq,
+) -> Str {
+    match introspect_asset(engine, spec, span, vec![output.clone()]) {
+        Some(asset) => Str::from(asset.url_for(&output)),
+        None => Str::from(ASSET_PENDING),
+    }
+}
+
+/// A resolved image: its URL plus the output's intrinsic pixel dimensions (when
+/// known). Returned by [`resolve_image_or_request`] for the native image rule.
+pub struct ResolvedImage {
+    pub url: Str,
+    pub dimensions: Option<(u32, u32)>,
+}
+
+/// Resolve a raster-image spec to its URL *and* output dimensions, or request it
+/// on a miss. Like [`resolve_or_request`] but also surfaces `built.dimensions`
+/// so the native rule can emit `<img width height>`.
+pub fn resolve_image_or_request(engine: &mut Engine, spec: AssetSpec, span: Span) -> ResolvedImage {
+    match introspect_asset(engine, spec, span, vec![OutputReq::Auto]) {
+        Some(asset) => ResolvedImage {
+            url: Str::from(asset.url.as_str()),
+            dimensions: asset.built.dimensions,
+        },
+        None => ResolvedImage {
+            url: Str::from(ASSET_PENDING),
+            dimensions: None,
+        },
+    }
+}
+
+/// Request emission of a bare asset element and render nothing.
+pub fn emit_or_request(
+    engine: &mut Engine,
+    spec: HintedStrResult<AssetSpec>,
+    span: Span,
+    output: HintedStrResult<OutputReq>,
+) -> SourceResult<Content> {
+    let spec = spec.map_err(|err| hinted_error(span, err))?;
+    let output = output.map_err(|err| hinted_error(span, err))?;
+    let _ = introspect_asset(engine, spec, span, vec![output]);
+    Ok(Content::empty())
+}
+
+fn hinted_error(span: Span, err: HintedString) -> EcoVec<SourceDiagnostic> {
+    let mut diag = SourceDiagnostic::error(span, err.message().clone());
+    for hint in err.hints() {
+        diag = diag.with_hint(hint.clone());
+    }
+    eco_vec![diag]
+}
+
+/// Resolve a spec's bytes, or request it (returns an empty value on a miss — the
+/// placeholder, discarded before convergence). Backs the elements' `.read()`;
+/// `encoding` selects `str` (UTF-8) vs raw `bytes`, mirroring the native `read`.
+/// The bytes come from `built.emit`, so a path-backed asset is read from disk
+/// here rather than held in RAM.
+pub fn read_or_request(
+    engine: &mut Engine,
+    spec: AssetSpec,
+    span: Span,
+    encoding: Option<Encoding>,
+) -> HintedStrResult<Readable> {
+    match introspect_asset(engine, spec, span, vec![OutputReq::Read]) {
+        Some(asset) => {
+            let bytes = asset
+                .built
+                .emit
+                .read()
+                .map_err(|err| eco_format!("failed to read asset bytes: {err}"))?;
+            decode(bytes, encoding)
+        }
+        None => Ok(decode_empty(encoding)),
+    }
+}
+
+/// One processed asset: where it lives, how to emit it, and what it depends on.
+///
+/// This is the value the introspector hands back (`TwylaIntrospector::value`),
+/// so `asset.*().url()` / `.read()` read straight off it. Its `built.emit` is
+/// either in-memory bytes (Arc-shared, cheap to clone) or a path the bytes are
+/// read from on demand — so handing the whole record around never pulls asset
+/// bytes into RAM.
+#[derive(Clone, Debug, PartialEq, Hash)]
+pub struct Resolution {
+    pub policy: OutputReq,
+    pub output_path: String,
+    pub url: String,
+}
+
+impl Repr for Resolution {
+    fn repr(&self) -> EcoString {
+        eco_format!("{}", self.url)
+    }
+}
+
+#[ty]
+#[derive(Clone, Debug)]
+pub struct ResolvedAsset {
+    /// The spec that produced it (its key).
+    pub spec: AssetSpec,
+    /// Span of a source usage, for diagnostics while resolving output policies.
+    pub span: Span,
+    /// The built asset
+    pub built: Built,
+    /// Bundle-relative output path, e.g. `assets/main-<hash>.css`.
+    pub output_path: String,
+    /// The public, root-relative URL for the auto output (`output_path` resolved
+    /// through [`TwylaContext::asset_url`](crate::project::TwylaContext::asset_url),
+    /// so it folds in any `base_url`).
+    pub url: String,
+    /// Per-output-policy resolved paths/URLs for `.url()` usages.
+    pub resolutions: Vec<Resolution>,
+    /// Public URLs of [`Built::preload`] (each resolved through
+    /// [`TwylaContext::asset_url`](crate::project::TwylaContext::asset_url),
+    /// like `url`): what `asset.js(..).preload()` returns.
+    pub preload: Vec<String>,
+    /// How this asset is used *this compile* — the union of [`OutputReq`]s over
+    /// its call sites, accumulated as requests are discovered. Drives emission:
+    /// any non-[`OutputReq::Read`] usage is written as a file.
+    pub outputs: Vec<OutputReq>,
+    /// For each of [`outputs`](Self::outputs), the span of the first request
+    /// *this compile* that asked for it: what an output-policy error (an
+    /// invalid `output:` path) blames. Not [`span`](Self::span), which is the
+    /// request that ran the build, possibly compiles ago and since moved.
+    /// Cleared with `outputs`; excluded from [`Hash`]/[`PartialEq`].
+    pub output_spans: Vec<(OutputReq, Span)>,
+    /// Every file the build touched, recorded at access time by the
+    /// resolver's [`DepRecorder`](twyla_watch::ledger::DepRecorder). Drives
+    /// revalidation and the dev server's watch set. Excluded from
+    /// [`Hash`]/[`PartialEq`]: provenance, not output — a `touch` re-stamps
+    /// it without changing what the asset resolves to.
+    pub deps: Vec<Dep>,
+    /// Warnings the build raised, re-emitted on every compile that uses the
+    /// asset. Excluded from [`Hash`]/[`PartialEq`] like `deps`.
+    pub warnings: Vec<SourceDiagnostic>,
+    /// The sources `warnings` point into that the build itself loaded (an
+    /// `asset.typst` sub-document and its imports), captured from the build
+    /// so rendering a warning's snippet doesn't load them into the live
+    /// world's persistent `FileStore`. Excluded from [`Hash`]/[`PartialEq`].
+    pub diag_sources: Vec<Source>,
+}
+
+// Identity is the resolved result (spec → built → path → url).
+impl PartialEq for ResolvedAsset {
+    fn eq(&self, other: &Self) -> bool {
+        self.spec == other.spec
+            && self.built == other.built
+            && self.output_path == other.output_path
+            && self.url == other.url
+            && self.resolutions == other.resolutions
+            && self.preload == other.preload
+            && self.outputs == other.outputs
+    }
+}
+
+impl Hash for ResolvedAsset {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.spec.hash(state);
+        self.built.hash(state);
+        self.output_path.hash(state);
+        self.url.hash(state);
+        self.resolutions.hash(state);
+        self.preload.hash(state);
+        self.outputs.hash(state);
+    }
+}
+
+impl Repr for ResolvedAsset {
+    fn repr(&self) -> EcoString {
+        todo!()
+    }
+}
+
+impl IdHashItem for ResolvedAsset {
+    type Key<'a> = &'a AssetSpec;
+
+    fn key(&self) -> &AssetSpec {
+        &self.spec
+    }
+
+    iddqd::id_upcast!();
+}
+
+impl ResolvedAsset {
+    pub fn url_for(&self, policy: &OutputReq) -> &str {
+        self.resolutions
+            .iter()
+            .find(|resolution| &resolution.policy == policy)
+            .map(|resolution| resolution.url.as_str())
+            .unwrap_or(self.url.as_str())
+    }
+}
 
 /// Build the `asset` module (`asset.file`, `asset.sass`, …) for the global
 /// scope. Each name binds an *element* so `#set asset.sass(..)` works.

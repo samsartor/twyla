@@ -16,7 +16,7 @@
 //! twyla's builtins (`document` / `asset` / `content` / the native HTML rules).
 //! A typst asset can't cross-link into the site or read `#document`; it's a
 //! self-contained artifact whose output is a pure function of its source +
-//! format. That purity is what lets it ride the same [`AssetSpec`] cache key as
+//! format. That purity is what lets it ride the same asset cache key as
 //! every other asset (proven by the two jj-workspace spikes: a stock-library
 //! compile is byte-deterministic, and inheriting the site library instead
 //! silently leaks unresolved-asset placeholders). The compile still runs *in
@@ -52,8 +52,7 @@ use std::sync::{Arc, LazyLock};
 use comemo::{Track, Tracked};
 use ecow::{EcoString, eco_format, eco_vec};
 pub use twyla_core::asset::typst_doc::{Format, TypstInput, TypstSource};
-use twyla_core::asset::{ASSET_PENDING, AssetSpec, Built, OutputReq, emit_or_request, sha256};
-use twyla_core::asset_methods;
+use twyla_core::asset::{ASSET_PENDING, Built, sha256};
 use twyla_core::emit::Emit;
 use twyla_core::packages::RecordingWorld;
 use twyla_watch::ledger::DepRecorder;
@@ -62,103 +61,14 @@ use typst_html::HtmlDocument;
 use typst_kit::packages::SystemPackages;
 use typst_layout::PagedDocument;
 use typst_library::Feature;
-use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult, Warned};
+use typst_library::diag::{SourceDiagnostic, SourceResult, Warned};
 use typst_library::engine::{Engine, Route, Sink, Traced};
-use typst_library::foundations::{
-    Bytes, Content, Output, Packed, ShowFn, StyleChain, Target, TargetElem, elem, func, scope,
-};
+use typst_library::foundations::{Bytes, Content, Output, StyleChain, Target, TargetElem};
 use typst_library::introspection::{EmptyIntrospector, Introspector, MAX_ITERS, analyze};
 use typst_library::layout::Abs;
-use typst_library::loading::Encoding;
 use typst_pdf::PdfOptions;
 use typst_syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
 use typst_utils::{LazyHash, Protected};
-
-/// Compile a typst document (content or a project `.typ` file) to a
-/// fingerprinted asset.
-///
-/// `format` (default `svg`) and `ppi` are settable, so
-/// `#set asset.typst(format: "pdf")` configures a whole scope.
-///
-/// ```typ
-/// #context html.elem("a", attrs: (
-///   href: asset.typst("/resume/cv.typ", format: "pdf").url(),
-/// ))[Download my CV]
-/// ```
-#[elem(scope, name = "typst")]
-pub struct TypstAsset {
-    /// The document to compile: an inline `content` value, or a path string to
-    /// a project `.typ` file (resolved relative to the calling file).
-    #[required]
-    pub source: TypstSource,
-
-    /// Output format: `"svg"` (the default), `"png"`, `"pdf"`, or `"html"`.
-    /// `svg`/`png`/`pdf` lay the document out as pages; `html` compiles it the
-    /// same way the site's pages are compiled.
-    #[default(Format::Svg)]
-    pub format: Format,
-
-    /// Pixels per inch for the `png` format. Ignored by the other formats (and
-    /// excluded from the cache key for them, so it never fragments their
-    /// output).
-    #[default(144)]
-    pub ppi: i64,
-
-    /// Minify `svg` output with svgm (best-effort — unparsable output warns
-    /// and passes through). Ignored by the other formats (and excluded from
-    /// their cache key). Off by default so raw compiles stay byte-identical to
-    /// `typst compile`.
-    #[default(false)]
-    pub minify: bool,
-
-    /// Bundle-relative output path policy.
-    #[default(OutputReq::Auto)]
-    pub output: OutputReq,
-}
-
-asset_methods!(TypstAsset, spec, output, Some(Encoding::Utf8));
-
-/// Build a `asset.typst` element's [`AssetSpec`] from its (style-resolved)
-/// fields. A path source is resolved to its [`FileId`]; an inline content value
-/// is captured verbatim (content-addressed). `ppi` only enters the key for the
-/// `png` format.
-fn spec(elem: &Packed<TypstAsset>, styles: StyleChain) -> HintedStrResult<AssetSpec> {
-    let format = elem.format.get(styles);
-    let input = match &elem.source {
-        TypstSource::Path(path) => {
-            TypstInput::File(path.resolve_if_some(elem.span().id())?.intern())
-        }
-        TypstSource::Content(content) => TypstInput::Content(content.clone()),
-    };
-    let ppi = match format {
-        Format::Png => elem.ppi.get(styles),
-        _ => 0,
-    };
-    let minify = match format {
-        Format::Svg => elem.minify.get(styles),
-        _ => false,
-    };
-    Ok(AssetSpec::Typst {
-        input,
-        format,
-        ppi,
-        minify,
-    })
-}
-
-fn output(elem: &Packed<TypstAsset>, styles: StyleChain) -> HintedStrResult<OutputReq> {
-    Ok(elem.output.get_cloned(styles))
-}
-
-/// Default show: a bare `asset.typst(..)` emits and renders nothing.
-pub const SHOW_RULE: ShowFn<TypstAsset> = |elem, engine, styles| {
-    emit_or_request(
-        engine,
-        spec(elem, styles),
-        elem.span(),
-        output(elem, styles),
-    )
-};
 
 /// Compile a typst document and serialize it to `format`.
 ///

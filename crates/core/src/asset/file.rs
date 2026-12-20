@@ -1,62 +1,14 @@
-//! `asset.file` — reference a project file as an asset, copied verbatim and
-//! fingerprinted by its content hash.
-//!
-//! `asset.file` is an *element* ([`FileAsset`]): calling it captures the path,
-//! and `.url()` / `.read()` (its scope methods) resolve that path lazily and
-//! drive it through the asset system. Showing a bare `FileAsset` emits the asset
-//! and renders nothing.
+//! `asset.file` — build a verbatim, fingerprinted project file asset.
 
 use std::path::{Path, PathBuf};
 
-use super::{AssetSpec, Built, OutputReq, emit_or_request, resolve_path};
-use crate::emit::Emit;
 use ecow::{EcoString, eco_vec};
 use twyla_watch::ledger::{DepRecorder, annotate};
-use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
-use typst_library::foundations::{Packed, PathOrStr, ShowFn, StyleChain, elem, func, scope};
-use typst_library::loading::Encoding;
+use typst_library::diag::{SourceDiagnostic, SourceResult};
 use typst_syntax::{FileId, Span};
 
-/// Pulls in a file verbatim as an asset.
-///
-/// ```typ
-/// #context html.elem("img", attrs: (src: asset.file("logo.svg").url()))
-/// ```
-#[elem(scope, name = "file")]
-pub struct FileAsset {
-    /// Path to the file, relative to the calling file.
-    #[required]
-    pub path: PathOrStr,
-
-    /// Bundle-relative output path policy.
-    #[default(OutputReq::Auto)]
-    pub output: OutputReq,
-}
-
-asset_methods!(FileAsset, spec, output, Some(Encoding::Utf8));
-
-/// Build a `asset.file` element's [`AssetSpec`]. A file asset is a verbatim copy
-/// keyed only by its path, so the style chain is unused (`_styles`); it takes
-/// one solely to share the [`asset_methods`] shape with the other elements.
-fn spec(elem: &Packed<FileAsset>, _styles: StyleChain) -> HintedStrResult<AssetSpec> {
-    Ok(AssetSpec::File {
-        file: resolve_path(&elem.path, elem.span())?,
-    })
-}
-
-fn output(elem: &Packed<FileAsset>, styles: StyleChain) -> HintedStrResult<OutputReq> {
-    Ok(elem.output.get_cloned(styles))
-}
-
-/// Default show: a bare `asset.file(..)` emits and renders nothing.
-pub const SHOW_RULE: ShowFn<FileAsset> = |elem, engine, styles| {
-    emit_or_request(
-        engine,
-        spec(elem, styles),
-        elem.span(),
-        output(elem, styles),
-    )
-};
+use super::Built;
+use crate::emit::Emit;
 
 /// Fingerprint the file by streaming it through the recorder (never holding
 /// it in memory) and emit it as a copy of the source path.
