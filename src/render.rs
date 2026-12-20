@@ -43,12 +43,6 @@ use crate::project::{ContentScan, TwylaContext};
 use crate::resolver::Resolver;
 use crate::watch::{ChangedPaths, Stamp};
 
-/// The `type` attribute marking a raw-HTML carrier `<script>`. The builtin
-/// [`crate::content::raw_html`] produces an element with this type; the
-/// resolution pass below strips the wrapper and inlines the body. Shared so
-/// producer and consumer agree on the sentinel.
-pub const RAW_HTML_SCRIPT_TYPE: &str = "x-twyla-raw-html";
-
 /// A pre-rendered render/compile failure.
 ///
 /// Compile failures are formatted through typst-kit's diagnostic emitter
@@ -282,30 +276,6 @@ impl Outputs {
 pub fn render_site(ctx: &TwylaContext) -> Result<Outputs, RenderError> {
     let world = RenderWorld::new(ctx)?;
     world.compile_bundle(&mut Resolver::new(ctx))
-}
-
-/// Replace every `<script type="x-twyla-raw-html">..</script>` with its
-/// inner body. The workaround for typst's lack of a first-class
-/// `html.raw` — see `doc/index.typ` § Resolution pass.
-pub fn resolve_raw_html_placeholders(input: &str) -> String {
-    let marker = format!(r#"<script type="{RAW_HTML_SCRIPT_TYPE}">"#);
-    let mut out = String::with_capacity(input.len());
-    let mut cursor = 0;
-    while let Some(start) = input[cursor..].find(&marker) {
-        let abs = cursor + start;
-        let body_start = abs + marker.len();
-        let Some(rel_end) = input[body_start..].find("</script>") else {
-            // Unterminated — bail by emitting the rest unchanged. Shouldn't
-            // happen in practice unless typst's serializer changes.
-            break;
-        };
-        let body_end = body_start + rel_end;
-        out.push_str(&input[cursor..abs]);
-        out.push_str(&input[body_start..body_end]);
-        cursor = body_end + "</script>".len();
-    }
-    out.push_str(&input[cursor..]);
-    out
 }
 
 /// A render failure with no source span (setup/layout/bundle problems). The
@@ -581,7 +551,7 @@ impl RenderWorld {
                     .suspend(|| emit_warnings(&diag_world, &[warning]));
             }
             if let Err(err) = all.insert_unique(Output::Doc(OutputDoc {
-                html: resolve_raw_html_placeholders(&raw),
+                html: raw,
                 output_path: path.get_without_slash().to_owned(),
                 meta: None,
             })) {
@@ -1090,33 +1060,6 @@ impl World for RenderWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resolve_single_placeholder() {
-        let s = r#"<div><script type="x-twyla-raw-html"><svg/></script></div>"#;
-        assert_eq!(resolve_raw_html_placeholders(s), "<div><svg/></div>");
-    }
-
-    #[test]
-    fn resolve_multiple_placeholders() {
-        let s = r#"a<script type="x-twyla-raw-html">X</script>b<script type="x-twyla-raw-html">Y</script>c"#;
-        assert_eq!(resolve_raw_html_placeholders(s), "aXbYc");
-    }
-
-    #[test]
-    fn resolve_leaves_other_scripts_alone() {
-        let s = r#"<script>alert(1)</script><script type="x-twyla-raw-html">RAW</script>"#;
-        assert_eq!(
-            resolve_raw_html_placeholders(s),
-            "<script>alert(1)</script>RAW"
-        );
-    }
-
-    #[test]
-    fn resolve_preserves_internal_newlines() {
-        let s = "<script type=\"x-twyla-raw-html\"><svg>\n  <path/>\n</svg></script>";
-        assert_eq!(resolve_raw_html_placeholders(s), "<svg>\n  <path/>\n</svg>");
-    }
 
     /// Exercises the multi-document case end-to-end: scan content/,
     /// compile every page in one bundle, verify each routed doc lands
