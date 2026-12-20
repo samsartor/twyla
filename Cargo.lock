@@ -5474,6 +5474,7 @@ dependencies = [
  "rolldown_fs",
  "rolldown_plugin",
  "rolldown_resolver",
+ "serde",
  "serde_json",
  "serde_yaml",
  "sha2",

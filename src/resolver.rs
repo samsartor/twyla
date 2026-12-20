@@ -11,6 +11,12 @@
 //! Build warnings are stored with the entry and re-emitted on every compile
 //! that uses it, not just the one that built it.
 //!
+//! Before building a spec it hasn't seen, the resolver looks it up in the
+//! on-disk [cache](crate::cache) ([`fetch`](Resolver::fetch)), and after a
+//! successful build it writes an entry there; outputs go to the cache's
+//! object store either way, so the resolver holds only paths. Failures are
+//! cached in memory only.
+//!
 //! Assets and documents are deliberately *not* unified behind a trait. They
 //! share a lot of bookkeeping — which lives here — but differ fundamentally:
 //! an asset is content-addressed by its [`AssetSpec`], must be *built* (so it
@@ -44,9 +50,11 @@ use crate::asset::{
     AssetReq, AssetSpec, Built, Companion, CompanionKind, OutputReq, Resolution, ResolvedAsset,
     file, hash_spec, image, js, raw, sass, svg, typst_doc,
 };
+use crate::cache::{Cache, Loaded, SpecKey};
 use crate::document::ResolvedDocument;
 use crate::ledger::{self, Dep, DepRecorder, Revalidation};
 use crate::project::TwylaContext;
+use crate::render::Emit;
 use typst::syntax::{FileId, Source, Span};
 use typst_kit::packages::SystemPackages;
 
@@ -107,6 +115,9 @@ pub struct Resolver {
     /// files themselves (through `building`) rather than through the live
     /// world. See [`crate::render::system_packages`].
     packages: SystemPackages,
+    /// Where every build's output goes as soon as it's built, so no output
+    /// is held in memory (see [`crate::cache`]).
+    cache: Cache,
     /// Counters for tests: how much work the asset pass did.
     pub stats: ResolverStats,
     /// Test hook: panic right after the next asset build, before its deps
@@ -191,6 +202,7 @@ impl Resolver {
             building: DepRecorder::new(),
             building_batch: Vec::new(),
             packages: crate::render::system_packages(ctx),
+            cache: Cache::new(&ctx.root, ctx.cache_dir.clone()),
             stats: ResolverStats::default(),
             #[cfg(test)]
             inject_build_panic: false,
@@ -290,48 +302,97 @@ impl Resolver {
         }
         self.building_batch = todo.iter().map(|_| DepRecorder::new()).collect();
         let this = &*self;
-        let results: Vec<_> = todo
+        let results: Vec<Fetched> = todo
             .par_iter()
             .zip(this.building_batch.par_iter())
-            .map(|(req, rec)| {
-                let mut warnings = Vec::new();
-                let mut diag_sources = Vec::new();
-                let result = this.build_asset(
-                    world,
-                    &req.spec,
-                    req.span,
-                    rec,
-                    &mut warnings,
-                    &mut diag_sources,
-                );
-                (result, warnings, diag_sources)
-            })
+            .map(|(req, rec)| this.fetch(world, &req.spec, req.span, rec))
             .collect();
         let recorders = std::mem::take(&mut self.building_batch);
-        for ((req, rec), (result, warnings, diag_sources)) in
-            todo.into_iter().zip(recorders).zip(results)
-        {
-            self.stats.builds += 1;
-            self.stats.content_reads += rec.content_reads();
-            let deps = rec.take();
-            match result {
-                Ok(mut asset) => {
-                    asset.deps = deps;
-                    asset.warnings = warnings;
-                    asset.diag_sources = diag_sources;
-                    self.assets.insert_overwrite(Arc::new(asset));
-                }
-                Err(errors) => {
-                    self.failed.insert(
-                        req.spec.clone(),
-                        FailedAsset {
-                            span: req.span,
-                            deps,
-                            warnings,
-                            errors,
-                            diag_sources,
-                        },
-                    );
+        for ((req, rec), fetched) in todo.into_iter().zip(recorders).zip(results) {
+            self.file(req, fetched, &rec);
+        }
+    }
+
+    /// `spec`'s asset, from the on-disk cache if an entry there still holds,
+    /// else built. Every file a build reads goes through `rec`; a cache hit
+    /// reads through nothing (its deps come from the entry).
+    fn fetch(
+        &self,
+        world: Tracked<dyn World + '_>,
+        spec: &AssetSpec,
+        span: Span,
+        rec: &DepRecorder,
+    ) -> Fetched {
+        let key = SpecKey::new(spec);
+        if let Some(loaded) = self.cache.load(&key) {
+            return Fetched::Loaded(loaded);
+        }
+        let mut warnings = Vec::new();
+        let mut diag_sources = Vec::new();
+        let result = self.build_asset(world, spec, span, rec, &mut warnings, &mut diag_sources);
+        Fetched::Built {
+            key,
+            result,
+            warnings,
+            diag_sources,
+        }
+    }
+
+    /// Store what [`fetch`](Self::fetch) got for `req` in `assets` (or
+    /// `failed`), with the deps `rec` recorded, and write a fresh build to
+    /// the on-disk cache.
+    fn file(&mut self, req: &AssetReq, fetched: Fetched, rec: &DepRecorder) {
+        match fetched {
+            Fetched::Loaded(loaded) => {
+                self.stats.content_reads += loaded.content_reads;
+                let mut asset = resolved_asset(&self.ctx, req.spec.clone(), req.span, loaded.built);
+                asset.deps = loaded.deps;
+                // The warnings' spans are gone; say which asset they're from.
+                asset.warnings = loaded
+                    .warnings
+                    .iter()
+                    .map(|warning| {
+                        SourceDiagnostic::warning(
+                            req.span,
+                            eco_format!(
+                                "{} had a warning the last time it was built: {warning}",
+                                req.spec.describe()
+                            ),
+                        )
+                    })
+                    .collect();
+                self.assets.insert_overwrite(Arc::new(asset));
+            }
+            Fetched::Built {
+                key,
+                result,
+                warnings,
+                diag_sources,
+            } => {
+                self.stats.builds += 1;
+                self.stats.content_reads += rec.content_reads();
+                let deps = rec.take();
+                match result {
+                    Ok(mut asset) => {
+                        asset.deps = deps;
+                        asset.warnings = warnings;
+                        asset.diag_sources = diag_sources;
+                        self.cache
+                            .save(&key, &asset.built, &asset.deps, &asset.warnings);
+                        self.assets.insert_overwrite(Arc::new(asset));
+                    }
+                    Err(errors) => {
+                        self.failed.insert(
+                            req.spec.clone(),
+                            FailedAsset {
+                                span: req.span,
+                                deps,
+                                warnings,
+                                errors,
+                                diag_sources,
+                            },
+                        );
+                    }
                 }
             }
         }
@@ -446,6 +507,40 @@ impl Resolver {
         self.js_groups.len()
     }
 
+    /// Every object an asset (or `asset.js` group build) in memory has as
+    /// its output or a companion: what the on-disk cache must not delete.
+    fn live_objects(&self) -> HashSet<[u8; 32]> {
+        let groups = self
+            .js_groups
+            .values()
+            .flat_map(|g| g.result.iter().flatten());
+        let mut live = HashSet::new();
+        for built in self.assets.iter().map(|a| &a.built).chain(groups) {
+            let companions = built.companions.iter().map(|c| (&c.emit, c.sha256));
+            for (emit, sha) in std::iter::once((&built.emit, built.sha256)).chain(companions) {
+                if matches!(emit, Emit::Object(_)) {
+                    live.insert(sha);
+                }
+            }
+        }
+        live
+    }
+
+    /// Tidy the on-disk cache: delete this run's entries for unstable specs
+    /// it no longer holds ([`Cache::sweep_unstable`]), then the objects
+    /// nothing refers to ([`Cache::collect`]). Called after every successful
+    /// compile.
+    pub fn tidy_cache(&self) {
+        let keep = self
+            .assets
+            .iter()
+            .filter(|asset| !asset.spec.is_stable())
+            .map(|asset| SpecKey::new(&asset.spec).hex)
+            .collect();
+        self.cache.sweep_unstable(&keep);
+        self.cache.collect(&self.live_objects());
+    }
+
     /// Drop every cached `asset.js` group that neither this compile nor the
     /// last successful one used. Called at the end of every compile,
     /// `succeeded` or not, so the cache stays bounded however many failed
@@ -549,7 +644,11 @@ impl Resolver {
 
         if !self.js_groups.contains_key(&cache_key) {
             let paths: Vec<PathBuf> = members.iter().map(|(path, _, _)| path.clone()).collect();
-            let group = js::build_group(&self.ctx, &paths, &cache_key.0.options, &self.building);
+            let mut group =
+                js::build_group(&self.ctx, &paths, &cache_key.0.options, &self.building);
+            if let Ok(built) = &mut group.result {
+                built.iter_mut().for_each(|built| self.cache.absorb(built));
+            }
             #[cfg(test)]
             if std::mem::take(&mut self.inject_build_panic) {
                 panic!("injected asset build panic");
@@ -641,13 +740,7 @@ impl Resolver {
                 policies.push(output.clone());
             }
         }
-        if let Some(failed) = self.failed.get(&req.spec) {
-            let (from, to) = (failed.span, req.span);
-            self.warnings
-                .extend(failed.warnings.iter().map(|w| respan(w, from, to)));
-            return Err(failed.errors.iter().map(|e| respan(e, from, to)).collect());
-        }
-        if !self.assets.contains_key(&req.spec) {
+        if !self.assets.contains_key(&req.spec) && !self.failed.contains_key(&req.spec) {
             // `asset.js` specs are built by `prebuild_js_groups`, never here;
             // every one of this pass's requests has a record by now.
             if matches!(req.spec, AssetSpec::Js { .. }) {
@@ -658,45 +751,19 @@ impl Resolver {
             }
             // The recorder belongs to the resolver, not the build: whatever
             // the build touched before failing (or panicking) is kept.
-            let mut warnings = Vec::new();
-            let mut diag_sources = Vec::new();
-            let result = self.build_asset(
-                world,
-                &req.spec,
-                req.span,
-                &self.building,
-                &mut warnings,
-                &mut diag_sources,
-            );
+            let fetched = self.fetch(world, &req.spec, req.span, &self.building);
             #[cfg(test)]
             if std::mem::take(&mut self.inject_build_panic) {
                 panic!("injected asset build panic");
             }
-            self.stats.builds += 1;
-            self.stats.content_reads += self.building.content_reads();
-            let deps = self.building.take();
-            match result {
-                Ok(mut asset) => {
-                    asset.deps = deps;
-                    asset.warnings = warnings;
-                    asset.diag_sources = diag_sources;
-                    self.assets.insert_overwrite(Arc::new(asset));
-                }
-                Err(errors) => {
-                    self.warnings.extend(warnings.iter().cloned());
-                    self.failed.insert(
-                        req.spec.clone(),
-                        FailedAsset {
-                            span: req.span,
-                            deps,
-                            warnings,
-                            errors: errors.clone(),
-                            diag_sources,
-                        },
-                    );
-                    return Err(errors);
-                }
-            }
+            let rec = std::mem::take(&mut self.building);
+            self.file(req, fetched, &rec);
+        }
+        if let Some(failed) = self.failed.get(&req.spec) {
+            let (from, to) = (failed.span, req.span);
+            self.warnings
+                .extend(failed.warnings.iter().map(|w| respan(w, from, to)));
+            return Err(failed.errors.iter().map(|e| respan(e, from, to)).collect());
         }
         let mut asset = self.assets.get_mut(&req.spec).expect("just resolved");
         let asset = Arc::make_mut(&mut *asset);
@@ -812,7 +879,8 @@ impl Resolver {
     }
 
     /// Process one spec into a [`ResolvedAsset`]: dispatch to the per-type build,
-    /// then add the shared fingerprinted output path + URL.
+    /// file its output in the object store, then add the shared fingerprinted
+    /// output path + URL.
     /// Every file read goes through `rec`; warnings go to `warnings` (stored
     /// with the entry by the caller).
     fn build_asset(
@@ -825,7 +893,7 @@ impl Resolver {
         diag_sources: &mut Vec<Source>,
     ) -> SourceResult<ResolvedAsset> {
         let _scope = typst_timing::TimingScope::with_span(spec.kind(), Some(span.into_raw()));
-        let built = match spec {
+        let mut built = match spec {
             AssetSpec::File { file } => file::build(*file, &self.ctx, span, rec)?,
             AssetSpec::Sass {
                 source,
@@ -879,6 +947,7 @@ impl Resolver {
             )?,
             AssetSpec::Js { .. } => unreachable!("built in groups by `prebuild_js_groups`"),
         };
+        self.cache.absorb(&mut built);
         Ok(resolved_asset(&self.ctx, spec.clone(), span, built))
     }
 
@@ -927,6 +996,21 @@ impl Resolver {
         );
         self.stats.content_reads += reads;
     }
+}
+
+/// What [`Resolver::fetch`] got for a spec. Short-lived (filed right
+/// away), so its variants' size difference doesn't matter.
+#[allow(clippy::large_enum_variant)]
+enum Fetched {
+    /// A still-valid entry of the on-disk cache.
+    Loaded(Loaded),
+    /// A fresh build (`result`), with what it reported on the side.
+    Built {
+        key: SpecKey,
+        result: SourceResult<ResolvedAsset>,
+        warnings: Vec<SourceDiagnostic>,
+        diag_sources: Vec<Source>,
+    },
 }
 
 /// A [`Built`] as a [`ResolvedAsset`]: adds the default output path and URL.
