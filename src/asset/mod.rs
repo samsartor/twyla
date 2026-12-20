@@ -7,10 +7,10 @@
 //! processors (`sass`, `svg`, `image`, `typst_doc`, `js`) live in submodules
 //! here pending extraction into dedicated processor crates.
 
-pub(crate) mod image;
 pub(crate) mod js;
 pub(crate) mod typst_doc;
 
+pub(crate) use twyla_asset_image as image;
 pub(crate) use twyla_asset_sass as sass;
 pub(crate) use twyla_asset_svg as svg;
 pub(crate) use twyla_core::asset::{file, raw};

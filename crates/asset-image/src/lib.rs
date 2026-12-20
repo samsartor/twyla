@@ -26,35 +26,35 @@
 
 use std::io::Cursor;
 
-use super::{
-    AssetInput, AssetSource, AssetSpec, Built, OutputReq, emit_or_request, resolve_input, sha256,
-};
-use crate::ledger::DepRecorder;
-use crate::project::TwylaContext;
-use crate::render::Emit;
 use comemo::{Track, Tracked};
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat};
-use twyla_core::asset_methods;
 pub use twyla_core::asset::image::{Filter, Fit, Format, OutputFormat};
-use typst::World;
-use typst::diag::{HintedStrResult, LoadedWithin, SourceDiagnostic, SourceResult};
-use typst::foundations::{
+use twyla_core::asset::{
+    AssetInput, AssetSource, AssetSpec, Built, OutputReq, emit_or_request, resolve_input, sha256,
+};
+use twyla_core::asset_methods;
+use twyla_core::emit::Emit;
+use twyla_core::project::TwylaContext;
+use twyla_watch::ledger::DepRecorder;
+use typst_kit::packages::SystemPackages;
+use typst_layout::Page;
+use typst_library::World;
+use typst_library::diag::{HintedStrResult, LoadedWithin, SourceDiagnostic, SourceResult};
+use typst_library::foundations::{
     Bytes, Content, Packed, ShowFn, Smart, StyleChain, elem, func, scope,
 };
-use typst::layout::{Abs, Frame, FrameItem, Point, Size};
-use typst::loading::{LoadSource, Loaded};
-use typst::syntax::{Span, Spanned};
-use typst::text::families;
-use typst::visualize::{
+use typst_library::layout::{Abs, Frame, FrameItem, Point, Size};
+use typst_library::loading::{LoadSource, Loaded};
+use typst_library::text::families;
+use typst_library::visualize::{
     Color, Image, ImageFormat as TypstImageFormat, ImageKind, PdfDocument, PdfImage, SvgImage,
     VectorFormat,
 };
-use typst_kit::packages::SystemPackages;
-use typst_layout::Page;
+use typst_syntax::{Span, Spanned};
 
 /// Pulls in an image file as an asset.
 ///
@@ -144,15 +144,12 @@ fn output(elem: &Packed<ImageAsset>, styles: StyleChain) -> HintedStrResult<Outp
     Ok(elem.output.get_cloned(styles))
 }
 
-/// Build an image [`AssetSpec`] for the native image rule ([`crate::rules`]):
-/// the processing parameters come *entirely* from `#set asset.image(..)` on the
-/// style chain, so a plain `![](photo.png)` behaves like
-/// `asset.image("photo.png")` under the same set rules. `source` is whatever the
-/// rule resolved the image to (path- or bytes-backed).
-pub(crate) fn spec_from_styles(
-    source: AssetSource,
-    styles: StyleChain,
-) -> HintedStrResult<AssetSpec> {
+/// Build an image [`AssetSpec`] for the native image rule: the processing
+/// parameters come *entirely* from `#set asset.image(..)` on the style chain,
+/// so a plain `![](photo.png)` behaves like `asset.image("photo.png")` under
+/// the same set rules. `source` is whatever the rule resolved the image to
+/// (path- or bytes-backed).
+pub fn spec_from_styles(source: AssetSource, styles: StyleChain) -> HintedStrResult<AssetSpec> {
     image_spec(
         source,
         styles.get(ImageAsset::width),
@@ -219,8 +216,8 @@ fn to_filter_type(f: Filter) -> FilterType {
 }
 
 /// Map the `image` crate's detected source format to one of ours, for the
-/// `format: auto` case. Returns `None` for formats
-/// we can't re-encode (e.g. an exotic input) — the caller errors.
+/// `format: auto` case. Returns `None` for formats we can't re-encode (e.g. an
+/// exotic input) — the caller errors.
 fn output_format_from_detected(format: ImageFormat) -> Option<OutputFormat> {
     match format {
         ImageFormat::Png => Some(OutputFormat::Png),
@@ -237,13 +234,13 @@ fn output_format_from_detected(format: ImageFormat) -> Option<OutputFormat> {
 /// An SVG/PDF source is instead rasterized at the target size ([`rasterize`]).
 ///
 /// A file-backed source is read through the recorder (so it joins the asset's
-/// ledger deps for invalidation/watching) — like [`file::build`](super::file::build),
-/// the bytes are an asset input, not a typst dependency of the page. A
-/// bytes-backed source is an inline image typst already loaded (no deps; the
-/// spec is keyed by content). Reports the output's pixel `dimensions` so the
-/// native rule can emit `<img width height>`.
+/// ledger deps for invalidation/watching) — like
+/// [`twyla_core::asset::file::build`], the bytes are an asset input, not a
+/// typst dependency of the page. A bytes-backed source is an inline image typst
+/// already loaded (no deps; the spec is keyed by content). Reports the output's
+/// pixel `dimensions` so the native rule can emit `<img width height>`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build(
+pub fn build(
     world: Tracked<dyn World + '_>,
     source: &AssetSource,
     width: Option<u32>,
@@ -400,7 +397,7 @@ struct Vector<'a> {
 ///
 /// An SVG loads its fonts from the live `world` (using the default text font
 /// families as the fallback list) and its linked images through a recording
-/// world ([`typst_doc::file_world`]), so they join the asset's deps.
+/// world ([`twyla_core::packages::file_world`]), so they join the asset's deps.
 #[allow(clippy::too_many_arguments)]
 fn rasterize(
     vector: Vector,
@@ -566,4 +563,86 @@ fn err_at(span: Span, msg: impl std::fmt::Display) -> EcoVec<SourceDiagnostic> {
         span,
         EcoString::from(msg.to_string())
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_image(width: u32, height: u32) -> DynamicImage {
+        let img = image::RgbImage::from_pixel(width, height, image::Rgb([20, 120, 210]));
+        DynamicImage::ImageRgb8(img)
+    }
+
+    #[test]
+    fn dim_validates_positive_u32_range() {
+        assert_eq!(dim(None).unwrap(), None);
+        assert_eq!(dim(Some(640)).unwrap(), Some(640));
+        assert!(dim(Some(0)).is_err());
+        assert!(dim(Some(-5)).is_err());
+        assert!(dim(Some(u32::MAX as i64 + 1)).is_err());
+    }
+
+    #[test]
+    fn resize_modes_preserve_or_enforce_dimensions() {
+        let img = sample_image(200, 100);
+        let contained = resize(
+            img.clone(),
+            Some(100),
+            None,
+            Fit::Contain,
+            FilterType::Lanczos3,
+            Span::detached(),
+        )
+        .unwrap();
+        assert_eq!((contained.width(), contained.height()), (100, 50));
+
+        let covered = resize(
+            img.clone(),
+            Some(50),
+            Some(50),
+            Fit::Cover,
+            FilterType::Lanczos3,
+            Span::detached(),
+        )
+        .unwrap();
+        assert_eq!((covered.width(), covered.height()), (50, 50));
+
+        let stretched = resize(
+            img.clone(),
+            Some(30),
+            Some(90),
+            Fit::Stretch,
+            FilterType::Nearest,
+            Span::detached(),
+        )
+        .unwrap();
+        assert_eq!((stretched.width(), stretched.height()), (30, 90));
+
+        let err = resize(
+            img,
+            Some(50),
+            None,
+            Fit::Cover,
+            FilterType::Lanczos3,
+            Span::detached(),
+        )
+        .unwrap_err();
+        assert!(err[0].message.contains("needs both `width` and `height`"));
+    }
+
+    #[test]
+    fn encodes_all_supported_output_formats() {
+        let img = sample_image(16, 12);
+        for (format, expected) in [
+            (OutputFormat::Png, ImageFormat::Png),
+            (OutputFormat::Jpeg, ImageFormat::Jpeg),
+            (OutputFormat::Gif, ImageFormat::Gif),
+            (OutputFormat::Webp, ImageFormat::WebP),
+            (OutputFormat::Avif, ImageFormat::Avif),
+        ] {
+            let bytes = encode(&img, format, 75).unwrap();
+            assert_eq!(image::guess_format(&bytes).unwrap(), expected);
+        }
+    }
 }
