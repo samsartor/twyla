@@ -6,11 +6,10 @@
 //! drive it through the asset system. Showing a bare `FileAsset` emits the asset
 //! and renders nothing.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{AssetSpec, Built, OutputReq, emit_or_request, resolve_path};
 use crate::emit::Emit;
-use crate::project::TwylaContext;
 use ecow::{EcoString, eco_vec};
 use twyla_watch::ledger::{DepRecorder, annotate};
 use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
@@ -61,13 +60,8 @@ pub const SHOW_RULE: ShowFn<FileAsset> = |elem, engine, styles| {
 
 /// Fingerprint the file by streaming it through the recorder (never holding
 /// it in memory) and emit it as a copy of the source path.
-pub fn build(
-    file: FileId,
-    ctx: &TwylaContext,
-    span: Span,
-    rec: &DepRecorder,
-) -> SourceResult<Built> {
-    let path = ctx.root.join(file.vpath().get_without_slash());
+pub fn build(file: FileId, root: &Path, span: Span, rec: &DepRecorder) -> SourceResult<Built> {
+    let path = root.join(file.vpath().get_without_slash());
     let err = |err: std::io::Error| {
         eco_vec![SourceDiagnostic::error(
             span,

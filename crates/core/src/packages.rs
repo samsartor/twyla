@@ -19,14 +19,12 @@ use typst_syntax::package::PackageSpec;
 use typst_syntax::{FileId, Source, VirtualRoot};
 use typst_utils::LazyHash;
 
-use crate::project::TwylaContext;
-
-/// The package sources every compile of `ctx` uses — the outer world's
-/// loader and each `asset.typst` sub-world alike: local packages from
-/// [`TwylaContext::package_dir`] (or the system data dir), downloads cached in
-/// the system cache dir, fetched from Typst Universe on a miss.
-pub fn system_packages(ctx: &TwylaContext) -> SystemPackages {
-    let data = match &ctx.package_dir {
+/// The package sources every compile uses — the outer world's loader and each
+/// `asset.typst` sub-world alike: local packages from `package_dir` (or the
+/// system data dir), downloads cached in the system cache dir, fetched from
+/// Typst Universe on a miss.
+pub fn system_packages(package_dir: Option<&Path>) -> SystemPackages {
+    let data = match package_dir {
         Some(dir) => Some(FsPackages::new(dir)),
         None => FsPackages::system_data(),
     };
@@ -95,7 +93,7 @@ pub fn locate_package(
 /// delegate to the live `world`.
 pub fn file_world<'a>(
     world: Tracked<'a, dyn World + 'a>,
-    ctx: &'a TwylaContext,
+    root: &'a Path,
     packages: &'a SystemPackages,
     rec: &'a DepRecorder,
 ) -> RecordingWorld<'a> {
@@ -105,7 +103,7 @@ pub fn file_world<'a>(
         Arc::new(world.library().clone()),
         main.id(),
         Some(main),
-        &ctx.root,
+        root,
         packages,
         rec,
     )

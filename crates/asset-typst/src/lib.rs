@@ -56,7 +56,6 @@ use twyla_core::asset::{ASSET_PENDING, AssetSpec, Built, OutputReq, emit_or_requ
 use twyla_core::asset_methods;
 use twyla_core::emit::Emit;
 use twyla_core::packages::RecordingWorld;
-use twyla_core::project::TwylaContext;
 use twyla_watch::ledger::DepRecorder;
 use typst::{Library, LibraryExt, World};
 use typst_html::HtmlDocument;
@@ -179,7 +178,7 @@ pub fn build(
     format: Format,
     ppi: i64,
     minify: bool,
-    ctx: &TwylaContext,
+    root: &Path,
     packages: &SystemPackages,
     span: Span,
     rec: &DepRecorder,
@@ -214,7 +213,7 @@ pub fn build(
         stock_library(),
         main_id,
         main_src,
-        &ctx.root,
+        root,
         packages,
         rec,
     );
@@ -500,7 +499,7 @@ mod tests {
         }
     }
 
-    fn project(files: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
+    fn project(files: &[(&str, &str)]) -> (std::path::PathBuf, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("content")).unwrap();
         for (rel, contents) in files {
@@ -508,18 +507,18 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, contents).unwrap();
         }
-        let ctx = TwylaContext::new(dir.path(), None).unwrap();
-        (ctx, dir)
+        let root = dir.path().canonicalize().unwrap();
+        (root, dir)
     }
 
     #[test]
     fn compiles_file_to_svg_and_minifies_via_asset_svg() {
-        let (ctx, _dir) = project(&[(
+        let (root, _dir) = project(&[(
             "figures/dot.typ",
             "#set page(width: auto, height: auto, margin: 0pt)\n#circle(radius: 10pt, fill: blue)\n",
         )]);
         let world = DummyWorld::new();
-        let packages = twyla_core::packages::system_packages(&ctx);
+        let packages = twyla_core::packages::system_packages(None);
         let id = FileId::new(RootedPath::new(
             VirtualRoot::Project,
             VirtualPath::new("figures/dot.typ").unwrap(),
@@ -534,7 +533,7 @@ mod tests {
             Format::Svg,
             0,
             false,
-            &ctx,
+            &root,
             &packages,
             Span::detached(),
             &rec,
@@ -559,7 +558,7 @@ mod tests {
             Format::Svg,
             0,
             true,
-            &ctx,
+            &root,
             &packages,
             Span::detached(),
             &rec,
@@ -573,9 +572,9 @@ mod tests {
 
     #[test]
     fn rejects_leaked_asset_pending_placeholder() {
-        let (ctx, _dir) = project(&[]);
+        let (root, _dir) = project(&[]);
         let world = DummyWorld::new();
-        let packages = twyla_core::packages::system_packages(&ctx);
+        let packages = twyla_core::packages::system_packages(None);
         let rec = DepRecorder::new();
         let mut warnings = Vec::new();
         let mut sources = Vec::new();
@@ -587,7 +586,7 @@ mod tests {
             Format::Html,
             0,
             false,
-            &ctx,
+            &root,
             &packages,
             Span::detached(),
             &rec,

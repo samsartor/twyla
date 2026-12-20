@@ -50,8 +50,8 @@ use std::time::{Duration, Instant};
 
 use indicatif::MultiProgress;
 use owo_colors::{AnsiColors, OwoColorize, Stream, Style};
-use twyla_core::project::TwylaContext;
 use twyla_render::progress;
+use twyla_render::project::TwylaContext;
 use twyla_render::render::{Emit, Output, Outputs, RenderError};
 use twyla_watch::watch::{ChangedPaths, WatchSet, Watcher};
 

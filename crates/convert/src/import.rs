@@ -39,7 +39,7 @@ use twyla_html::html;
 /// Convert a zola markdown source into a typst draft.
 ///
 /// `kind` selects the `{kind}-template` the draft shows (e.g. `page`, `dir`,
-/// `root` — see [`TwylaContext::default_kind`](twyla_core::project::TwylaContext::default_kind)).
+/// `root` — see [`TwylaContext::default_kind`](twyla_render::project::TwylaContext::default_kind)).
 /// `output` is an optional explicit output path: when zola's route diverges
 /// from twyla's filename-derived default (e.g. an underscore that zola
 /// slugifies to a hyphen), the convert harness passes it through so the draft

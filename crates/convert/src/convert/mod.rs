@@ -16,9 +16,9 @@ pub mod zola;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use twyla_core::project::TwylaContext;
 use twyla_html::diff::{Matcher, RelaxConfig, RelaxationRule, diff};
 use twyla_html::html::{parse_html, rewrite_own_page_anchor_hrefs};
+use twyla_render::project::TwylaContext;
 use twyla_render::render::render_site;
 
 use report::Finding;

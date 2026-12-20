@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use twyla_core::project::TwylaContext;
+use twyla_render::project::TwylaContext;
 use twyla_render::render::Outputs;
 
 /// Twyla's own manifest — built without touching `public/`: every output key

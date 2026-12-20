@@ -25,6 +25,7 @@
 //! encoder is lossless-only and lossless WebP defeats the point for photos.
 
 use std::io::Cursor;
+use std::path::Path;
 
 use comemo::{Track, Tracked};
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
@@ -38,7 +39,6 @@ use twyla_core::asset::{
 };
 use twyla_core::asset_methods;
 use twyla_core::emit::Emit;
-use twyla_core::project::TwylaContext;
 use twyla_watch::ledger::DepRecorder;
 use typst_kit::packages::SystemPackages;
 use typst_layout::Page;
@@ -249,7 +249,7 @@ pub fn build(
     filter: Filter,
     format: Format,
     quality: u8,
-    ctx: &TwylaContext,
+    root: &Path,
     packages: &SystemPackages,
     span: Span,
     rec: &DepRecorder,
@@ -258,7 +258,7 @@ pub fn build(
     // bytes directly.
     let (stem, bytes) = match source {
         AssetSource::File(file) => {
-            let on_disk = ctx.root.join(file.vpath().get_without_slash());
+            let on_disk = root.join(file.vpath().get_without_slash());
             let bytes = rec.read(&on_disk).map_err(|err| err_at(span, err))?;
             let stem = on_disk
                 .file_stem()
@@ -315,7 +315,7 @@ pub fn build(
                     bytes,
                 };
                 let img = rasterize(
-                    vector, width, height, fit, opaque, world, ctx, packages, span, rec,
+                    vector, width, height, fit, opaque, world, root, packages, span, rec,
                 )?;
                 (img, out_format)
             }
@@ -406,7 +406,7 @@ fn rasterize(
     fit: Fit,
     opaque: bool,
     world: Tracked<dyn World + '_>,
-    ctx: &TwylaContext,
+    root: &Path,
     packages: &SystemPackages,
     span: Span,
     rec: &DepRecorder,
@@ -425,7 +425,7 @@ fn rasterize(
             let families: Vec<&str> = families(StyleChain::new(&library.styles))
                 .map(|family| family.as_str())
                 .collect();
-            let files = twyla_core::packages::file_world(world, ctx, packages, rec);
+            let files = twyla_core::packages::file_world(world, root, packages, rec);
             let files: &dyn World = &files;
             let svg = SvgImage::with_fonts_images(data, files.track(), &families, file)
                 .within(&loaded)?;

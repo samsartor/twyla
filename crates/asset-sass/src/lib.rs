@@ -20,7 +20,6 @@ use twyla_core::asset::{
 };
 use twyla_core::asset_methods;
 use twyla_core::emit::Emit;
-use twyla_core::project::TwylaContext;
 use twyla_watch::ledger::DepRecorder;
 use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
 use typst_library::foundations::{Bytes, Packed, ShowFn, StyleChain, elem, func, scope};
@@ -93,7 +92,7 @@ pub fn build(
     source: &AssetSource,
     format: Format,
     minify: bool,
-    ctx: &TwylaContext,
+    root: &Path,
     span: Span,
     rec: &DepRecorder,
 ) -> SourceResult<Built> {
@@ -112,7 +111,7 @@ pub fn build(
         // recording fs like every import. Relative imports resolve against
         // the entry's directory; it's also the load path.
         AssetSource::File(file) => {
-            let path = ctx.root.join(file.vpath().get_without_slash());
+            let path = root.join(file.vpath().get_without_slash());
             let stem = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
             let detected = match path.extension().and_then(|e| e.to_str()) {
                 Some("sass") => Syntax::Sass,
@@ -143,7 +142,7 @@ pub fn build(
                     )]
                 })?
                 .to_owned();
-            let options = options.input_syntax(syntax).load_path(&ctx.root);
+            let options = options.input_syntax(syntax).load_path(root);
             (None, grass::from_string(src, &options).map_err(sass_err)?)
         }
     };
@@ -198,7 +197,7 @@ mod tests {
     use super::*;
     use typst_syntax::{FileId, RootedPath, VirtualPath, VirtualRoot};
 
-    fn project(files: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
+    fn project(files: &[(&str, &str)]) -> (std::path::PathBuf, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("content")).unwrap();
         for (rel, contents) in files {
@@ -206,8 +205,8 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, contents).unwrap();
         }
-        let ctx = TwylaContext::new(dir.path(), None).unwrap();
-        (ctx, dir)
+        let root = dir.path().canonicalize().unwrap();
+        (root, dir)
     }
 
     fn file_id(path: &str) -> FileId {
@@ -219,7 +218,7 @@ mod tests {
 
     #[test]
     fn compiles_scss_file_with_partial_and_records_deps() {
-        let (ctx, _dir) = project(&[
+        let (root, _dir) = project(&[
             (
                 "styles/main.scss",
                 "@use \"colors\";\nbody { a { color: colors.$fg; } }",
@@ -231,7 +230,7 @@ mod tests {
             &AssetSource::File(file_id("styles/main.scss")),
             Format::Auto,
             true,
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
         )
@@ -249,13 +248,13 @@ mod tests {
 
     #[test]
     fn auto_detects_indented_sass_and_respects_minify() {
-        let (ctx, _dir) = project(&[("styles/site.sass", "body\n  a\n    color: red\n")]);
+        let (root, _dir) = project(&[("styles/site.sass", "body\n  a\n    color: red\n")]);
         let rec = DepRecorder::new();
         let expanded = build(
             &AssetSource::File(file_id("styles/site.sass")),
             Format::Auto,
             false,
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
         )
@@ -266,13 +265,13 @@ mod tests {
 
     #[test]
     fn byte_source_requires_explicit_format() {
-        let (ctx, _dir) = project(&[]);
+        let (root, _dir) = project(&[]);
         let rec = DepRecorder::new();
         let err = build(
             &AssetSource::Bytes(Bytes::new(b"a { color: red; }".to_vec())),
             Format::Auto,
             true,
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
         )
@@ -282,7 +281,7 @@ mod tests {
 
     #[test]
     fn byte_source_compiles_with_explicit_syntax_and_root_imports() {
-        let (ctx, _dir) = project(&[("_vars.scss", "$c: blue;")]);
+        let (root, _dir) = project(&[("_vars.scss", "$c: blue;")]);
         let rec = DepRecorder::new();
         let built = build(
             &AssetSource::Bytes(Bytes::new(
@@ -290,7 +289,7 @@ mod tests {
             )),
             Format::Explicit(Syntax::Scss),
             true,
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
         )

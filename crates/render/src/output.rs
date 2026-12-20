@@ -1,15 +1,15 @@
-//! Shared site output item types ([`Output`] and [`OutputDoc`]).
+//! Site output item types ([`Output`] and [`OutputDoc`]).
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use iddqd::{IdHashItem, id_upcast};
+use twyla_core::emit::{Emit, copy_new, create_new, replace_via_temp};
 use typst_library::foundations::Bytes;
 
 use crate::asset::ResolvedAsset;
 use crate::document::ResolvedDocument;
-use crate::emit::{Emit, copy_new, create_new, replace_via_temp};
 
 /// One routed page emerging from the bundle compile.
 #[derive(Debug, Clone)]

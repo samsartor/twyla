@@ -14,7 +14,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use twyla_core::project::{ContentScan, TwylaContext};
+use twyla_render::project::{ContentScan, TwylaContext};
 use twyla_render::render::{Outputs, RenderError, RenderErrorKind, RenderWorld, plain_err};
 use twyla_render::resolver::Resolver;
 use twyla_watch::ledger::Dep;

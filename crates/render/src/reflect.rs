@@ -10,7 +10,7 @@
 //! upstream `typst-docs` crate plays with its `stdx` module.
 //!
 //! It is **opt-in**: [`install`] only runs when `--reflect` / `TWYLA_REFLECT`
-//! is set (threaded via [`TwylaContext::reflect`](twyla_core::project::TwylaContext)),
+//! is set (threaded via [`TwylaContext::reflect`](crate::project::TwylaContext)),
 //! so the normal site build never sees a `twyla-reflect` module in scope. That
 //! keeps twyla self-hosting: the docs site is just a twyla site built with the
 //! flag on, deployable to Pages/Cloudflare like any other.

@@ -31,18 +31,22 @@ use typst_kit::fonts::FontStore;
 use typst_kit::packages::SystemPackages;
 use typst_library::Feature;
 
-use twyla_core::project::{ContentScan, TwylaContext};
 use twyla_watch::ledger::{self, Dep};
 use twyla_watch::watch::{ChangedPaths, Stamp};
 
 use crate::asset::ResolvedAsset;
 use crate::compile::CompiledBundle;
 use crate::progress;
+use crate::project::{ContentScan, TwylaContext};
 use crate::resolver::Resolver;
 
+pub use crate::output::{Output, OutputDoc};
 pub use twyla_core::emit::Emit;
-pub use twyla_core::output::{Output, OutputDoc};
-pub(crate) use twyla_core::packages::{locate_package, system_packages};
+pub(crate) use twyla_core::packages::locate_package;
+
+pub(crate) fn system_packages(ctx: &TwylaContext) -> SystemPackages {
+    twyla_core::packages::system_packages(ctx.package_dir.as_deref())
+}
 
 /// A pre-rendered render/compile failure.
 ///

@@ -20,6 +20,8 @@
 //! `id` was requested — that contract can't be met without parsing, so it's an
 //! error.
 
+use std::path::Path;
+
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use svgm_core::ast::{Attribute, Document, NodeKind};
 pub use twyla_core::asset::svg::SvgId;
@@ -28,7 +30,6 @@ use twyla_core::asset::{
 };
 use twyla_core::asset_methods;
 use twyla_core::emit::Emit;
-use twyla_core::project::TwylaContext;
 use twyla_watch::ledger::DepRecorder;
 use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult};
 use typst_library::foundations::{Bytes, Packed, ShowFn, StyleChain, elem, func, scope};
@@ -151,7 +152,7 @@ pub fn build(
     source: &AssetSource,
     minify: bool,
     id: &SvgId,
-    ctx: &TwylaContext,
+    root: &Path,
     span: Span,
     rec: &DepRecorder,
     warnings: &mut Vec<SourceDiagnostic>,
@@ -160,7 +161,7 @@ pub fn build(
     // bytes directly — same split as `image::build`.
     let (stem, bytes) = match source {
         AssetSource::File(file) => {
-            let on_disk = ctx.root.join(file.vpath().get_without_slash());
+            let on_disk = root.join(file.vpath().get_without_slash());
             let bytes = rec.read(&on_disk).map_err(|err| err_at(span, err))?;
             let stem = on_disk
                 .file_stem()
@@ -310,16 +311,16 @@ fn err_at(span: Span, msg: impl std::fmt::Display) -> EcoVec<SourceDiagnostic> {
 mod tests {
     use super::*;
 
-    fn empty_ctx() -> (TwylaContext, tempfile::TempDir) {
+    fn empty_root() -> (std::path::PathBuf, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("content")).unwrap();
-        let ctx = TwylaContext::new(dir.path(), None).unwrap();
-        (ctx, dir)
+        let root = dir.path().canonicalize().unwrap();
+        (root, dir)
     }
 
     #[test]
     fn minifies_and_injects_fixed_id() {
-        let (ctx, _dir) = empty_ctx();
+        let (root, _dir) = empty_root();
         let rec = DepRecorder::new();
         let mut warnings = Vec::new();
         let raw = b"<!-- comment --><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"10\" height=\"10\"/></svg>";
@@ -327,7 +328,7 @@ mod tests {
             &AssetSource::Bytes(Bytes::new(raw.to_vec())),
             true,
             &SvgId::Fixed("icon".into()),
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
             &mut warnings,
@@ -343,7 +344,7 @@ mod tests {
 
     #[test]
     fn auto_id_is_derived_from_source_bytes_and_replaces_existing() {
-        let (ctx, _dir) = empty_ctx();
+        let (root, _dir) = empty_root();
         let rec = DepRecorder::new();
         let mut warnings = Vec::new();
         let raw = b"<svg id=\"old\" xmlns=\"http://www.w3.org/2000/svg\"/>";
@@ -351,7 +352,7 @@ mod tests {
             &AssetSource::Bytes(Bytes::new(raw.to_vec())),
             false,
             &SvgId::Auto,
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
             &mut warnings,
@@ -367,7 +368,7 @@ mod tests {
 
     #[test]
     fn unparsable_svg_warns_without_id_and_errors_with_id() {
-        let (ctx, _dir) = empty_ctx();
+        let (root, _dir) = empty_root();
         let rec = DepRecorder::new();
         let broken = b"<svg><open></svg>";
 
@@ -376,7 +377,7 @@ mod tests {
             &AssetSource::Bytes(Bytes::new(broken.to_vec())),
             true,
             &SvgId::None,
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
             &mut warnings,
@@ -390,7 +391,7 @@ mod tests {
             &AssetSource::Bytes(Bytes::new(broken.to_vec())),
             true,
             &SvgId::Auto,
-            &ctx,
+            &root,
             Span::detached(),
             &rec,
             &mut warnings,

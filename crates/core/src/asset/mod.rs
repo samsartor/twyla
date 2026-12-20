@@ -902,7 +902,7 @@ pub struct Built {
     /// type (and for `id: none` svgs).
     pub elem_id: Option<String>,
     /// Where this asset must be emitted, overriding twyla's fingerprinted
-    /// naming ([`TwylaContext::default_asset_output`](crate::project::TwylaContext::default_asset_output)).
+    /// naming ([`default_asset_output`](crate::project::default_asset_output)).
     /// Set by `asset.js`: rolldown names the entry and its chunks itself and
     /// embeds those names in the code (`import "./chunk-x.js"`), so the
     /// entry has to land exactly where rolldown put it. `None` for every
@@ -1013,13 +1013,13 @@ pub struct ResolvedAsset {
     /// Bundle-relative output path, e.g. `assets/main-<hash>.css`.
     pub output_path: String,
     /// The public, root-relative URL for the auto output (`output_path` resolved
-    /// through [`TwylaContext::asset_url`](crate::project::TwylaContext::asset_url),
+    /// through [`asset_url`](crate::project::asset_url),
     /// so it folds in any `base_url`).
     pub url: String,
     /// Per-output-policy resolved paths/URLs for `.url()` usages.
     pub resolutions: Vec<Resolution>,
     /// Public URLs of [`Built::preload`] (each resolved through
-    /// [`TwylaContext::asset_url`](crate::project::TwylaContext::asset_url),
+    /// [`asset_url`](crate::project::asset_url),
     /// like `url`): what `asset.js(..).preload()` returns.
     pub preload: Vec<String>,
     /// How this asset is used *this compile* — the union of [`OutputReq`]s over

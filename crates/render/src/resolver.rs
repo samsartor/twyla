@@ -47,7 +47,6 @@ use iddqd::IdHashMap;
 use typst::World;
 use typst::diag::{SourceDiagnostic, SourceResult};
 
-use twyla_core::project::TwylaContext;
 use twyla_watch::ledger::{self, Dep, DepRecorder, Revalidation};
 
 use crate::asset::{
@@ -56,6 +55,7 @@ use crate::asset::{
 };
 use crate::cache::{Cache, Loaded, SpecKey};
 use crate::document::ResolvedDocument;
+use crate::project::TwylaContext;
 use crate::render::Emit;
 use typst::syntax::{FileId, Source, Span};
 use typst_kit::packages::SystemPackages;
@@ -696,8 +696,9 @@ impl Resolver {
 
         if !self.js_groups.contains_key(&cache_key) {
             let paths: Vec<PathBuf> = members.iter().map(|(path, _, _)| path.clone()).collect();
+            let asset_ctx = self.ctx.asset_context();
             let mut group =
-                js::build_group(&self.ctx, &paths, &cache_key.0.options, &self.building);
+                js::build_group(&asset_ctx, &paths, &cache_key.0.options, &self.building);
             if let Ok(built) = &mut group.result {
                 built.iter_mut().for_each(|built| self.cache.absorb(built));
             }
@@ -946,16 +947,16 @@ impl Resolver {
     ) -> SourceResult<ResolvedAsset> {
         let _scope = typst_timing::TimingScope::with_span(spec.kind(), Some(span.into_raw()));
         let mut built = match spec {
-            AssetSpec::File { file } => file::build(*file, &self.ctx, span, rec)?,
+            AssetSpec::File { file } => file::build(*file, &self.ctx.root, span, rec)?,
             AssetSpec::Sass {
                 source,
                 format,
                 minify,
-            } => sass::build(source, *format, *minify, &self.ctx, span, rec)?,
+            } => sass::build(source, *format, *minify, &self.ctx.root, span, rec)?,
             // `Raw` is in-memory bytes — it can't fail, so it needs no span.
             AssetSpec::Raw { bytes, ext } => raw::build(bytes.clone(), ext.clone()),
             AssetSpec::Svg { source, minify, id } => {
-                svg::build(source, *minify, id, &self.ctx, span, rec, warnings)?
+                svg::build(source, *minify, id, &self.ctx.root, span, rec, warnings)?
             }
             AssetSpec::Image {
                 source,
@@ -974,7 +975,7 @@ impl Resolver {
                 *filter,
                 *format,
                 *quality,
-                &self.ctx,
+                &self.ctx.root,
                 &self.packages,
                 span,
                 rec,
@@ -990,7 +991,7 @@ impl Resolver {
                 *format,
                 *ppi,
                 *minify,
-                &self.ctx,
+                &self.ctx.root,
                 &self.packages,
                 span,
                 rec,

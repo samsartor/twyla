@@ -60,8 +60,8 @@ pub fn install(global: &mut Scope) {
 
 #[cfg(test)]
 mod tests {
+    use crate::project::TwylaContext;
     use crate::render::{Output, render_site};
-    use twyla_core::project::TwylaContext;
 
     fn compile_main(body: &str) -> String {
         let dir = tempfile::tempdir().unwrap();

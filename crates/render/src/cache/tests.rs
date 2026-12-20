@@ -227,7 +227,7 @@ fn resolved_assets_hold_no_bytes() {
     )
     .unwrap();
     std::fs::write(dir.path().join("content/main.scss"), "a { b: c }").unwrap();
-    let ctx = twyla_core::project::TwylaContext::new(dir.path(), None).unwrap();
+    let ctx = crate::project::TwylaContext::new(dir.path(), None).unwrap();
     let world = RenderWorld::new(&ctx).unwrap();
     let outputs = world.compile_bundle(&mut Resolver::new(&ctx)).unwrap();
     let asset = outputs.assets().next().unwrap();
@@ -277,9 +277,9 @@ mod restart {
 
     use typst::diag::SourceDiagnostic;
 
+    use crate::project::TwylaContext;
     use crate::render::RenderWorld;
     use crate::resolver::Resolver;
-    use twyla_core::project::TwylaContext;
 
     /// A project with one sass asset, plus `extra` files.
     fn project(main: &str, extra: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
