@@ -17,5 +17,8 @@ typst-library.workspace = true
 typst-syntax.workspace = true
 typst-utils.workspace = true
 
+[target.'cfg(target_env = "musl")'.dependencies]
+typst-kit = { workspace = true, features = ["vendor-openssl"] }
+
 [dev-dependencies]
 tempfile.workspace = true
