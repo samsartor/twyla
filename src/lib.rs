@@ -20,10 +20,8 @@ pub mod cache;
 pub mod compile;
 pub mod content;
 pub mod convert;
-pub mod diff;
 pub mod document;
 pub mod examples;
-pub mod html;
 pub mod import;
 pub mod ledger;
 pub mod lint;
@@ -38,6 +36,8 @@ pub mod serve;
 pub mod session;
 pub mod slug;
 pub mod watch;
+
+pub use twyla_html::{diff, html};
 
 #[cfg(test)]
 mod invariants;

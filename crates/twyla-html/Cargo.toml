@@ -1,0 +1,9 @@
+[package]
+name = "twyla-html"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+html5ever.workspace = true
+markup5ever_rcdom.workspace = true
+owo-colors.workspace = true

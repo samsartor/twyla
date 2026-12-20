@@ -5459,7 +5459,6 @@ dependencies = [
  "iddqd",
  "image",
  "indicatif",
- "markup5ever_rcdom",
  "notify",
  "owo-colors",
  "oxc",
@@ -5483,6 +5482,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
+ "twyla-html",
  "typst",
  "typst-bundle",
  "typst-eval",
@@ -5498,6 +5498,15 @@ dependencies = [
  "unscanny",
  "url",
  "webp",
+]
+
+[[package]]
+name = "twyla-html"
+version = "0.1.0"
+dependencies = [
+ "html5ever",
+ "markup5ever_rcdom",
+ "owo-colors",
 ]
 
 [[package]]
