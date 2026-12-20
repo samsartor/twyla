@@ -9,8 +9,9 @@
 //!   [`redirect::RedirectStatus`] types.
 //! - [`emit`] — [`emit::Emit`] output payloads and atomic temp-file writing
 //!   helpers shared by builds, serving, and the on-disk cache.
-//! - [`asset`] — shared asset types, [`asset::Built`]/[`asset::Companion`]
-//!   results, and lightweight `file`/`raw` assets.
+//! - [`asset`] — shared asset primitives ([`asset::AssetInput`],
+//!   [`asset::AssetSource`], [`asset::Built`], [`asset::Companion`]),
+//!   serialization helpers, and lightweight `file`/`raw` specs and builds.
 //! - [`mime`] — extension-to-MIME lookup shared by serving and JS inline
 //!   imports.
 //! - [`packages`] — recorded Typst package lookup and recording sub-world

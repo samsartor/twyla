@@ -7,7 +7,7 @@ use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 
 #[cfg(test)]
 pub(crate) use twyla_asset_image::OutputFormat;
-pub(crate) use twyla_asset_image::{Filter, Fit, Format, build};
+pub(crate) use twyla_asset_image::{Filter, Fit, Format, ImageSpec, build};
 
 /// Pulls in an image file as an asset.
 ///
@@ -127,15 +127,9 @@ fn image_spec(
     format: Format,
     quality: u8,
 ) -> HintedStrResult<AssetSpec> {
-    Ok(AssetSpec::Image {
-        source,
-        width: twyla_asset_image::validate_dim(width)?,
-        height: twyla_asset_image::validate_dim(height)?,
-        fit,
-        filter,
-        format,
-        quality,
-    })
+    Ok(AssetSpec::Image(ImageSpec::new(
+        source, width, height, fit, filter, format, quality,
+    )?))
 }
 
 /// Default show: a bare `asset.image(..)` emits and renders nothing.

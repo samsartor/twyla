@@ -50,8 +50,8 @@ use typst::diag::{SourceDiagnostic, SourceResult};
 use twyla_watch::ledger::{self, Dep, DepRecorder, Revalidation};
 
 use crate::asset::{
-    AssetReq, AssetSpec, Built, Companion, CompanionKind, OutputReq, Resolution, ResolvedAsset,
-    file, hash_spec, image, js, raw, sass, svg, typst_doc,
+    AssetReq, AssetSpec, Built, Companion, CompanionKind, JsSpec, OutputReq, Resolution,
+    ResolvedAsset, file, hash_spec, image, js, raw, sass, svg, typst_doc,
 };
 use crate::cache::{Cache, Loaded, SpecKey};
 use crate::document::ResolvedDocument;
@@ -341,7 +341,7 @@ impl Resolver {
         let todo: Vec<&AssetReq> = reqs
             .into_iter()
             .filter(|req| {
-                !matches!(req.spec, AssetSpec::Js { .. })
+                !matches!(req.spec, AssetSpec::Js(_))
                     && !self.assets.contains_key(&req.spec)
                     && !self.failed.contains_key(&req.spec)
                     && seen.insert(&req.spec)
@@ -544,9 +544,9 @@ impl Resolver {
     /// mark every cached group unused.
     pub fn reset_js_groups(&mut self) {
         self.assets
-            .retain(|asset| !matches!(asset.spec, AssetSpec::Js { .. }));
+            .retain(|asset| !matches!(asset.spec, AssetSpec::Js(_)));
         self.failed
-            .retain(|spec, _| !matches!(spec, AssetSpec::Js { .. }));
+            .retain(|spec, _| !matches!(spec, AssetSpec::Js(_)));
         for group in self.js_groups.values_mut() {
             group.used = false;
         }
@@ -633,7 +633,7 @@ impl Resolver {
         type Members = BTreeMap<(PathBuf, u16), (FileId, Span)>;
         let mut groups: HashMap<JsGroupKey, Members> = HashMap::new();
         for req in reqs {
-            let AssetSpec::Js { entry, options } = &req.spec else {
+            let AssetSpec::Js(JsSpec { entry, options }) = &req.spec else {
                 continue;
             };
             let key = JsGroupKey {
@@ -652,17 +652,18 @@ impl Resolver {
         let live: HashSet<AssetSpec> = groups
             .iter()
             .flat_map(|(key, members)| {
-                members.values().map(|(entry, _)| AssetSpec::Js {
-                    entry: *entry,
-                    options: key.options.clone(),
+                members.values().map(|(entry, _)| {
+                    AssetSpec::Js(JsSpec {
+                        entry: *entry,
+                        options: key.options.clone(),
+                    })
                 })
             })
             .collect();
-        self.assets.retain(|asset| {
-            !matches!(asset.spec, AssetSpec::Js { .. }) || live.contains(&asset.spec)
-        });
+        self.assets
+            .retain(|asset| !matches!(asset.spec, AssetSpec::Js(_)) || live.contains(&asset.spec));
         self.failed
-            .retain(|spec, _| !matches!(spec, AssetSpec::Js { .. }) || live.contains(spec));
+            .retain(|spec, _| !matches!(spec, AssetSpec::Js(_)) || live.contains(spec));
 
         // In a fixed order, so warnings are queued deterministically.
         let mut groups: Vec<(JsGroupKey, Vec<JsMember>)> = groups
@@ -733,10 +734,10 @@ impl Resolver {
                 .map(|w| SourceDiagnostic::warning(first_span, message(w))),
         );
         for (i, (_, entry, span)) in members.iter().enumerate() {
-            let spec = AssetSpec::Js {
+            let spec = AssetSpec::Js(JsSpec {
                 entry: *entry,
                 options: cache_key.0.options.clone(),
-            };
+            });
             match &group.result {
                 Ok(built) => {
                     self.failed.remove(&spec);
@@ -796,7 +797,7 @@ impl Resolver {
         if !self.assets.contains_key(&req.spec) && !self.failed.contains_key(&req.spec) {
             // `asset.js` specs are built by `prebuild_js_groups`, never here;
             // every one of this pass's requests has a record by now.
-            if matches!(req.spec, AssetSpec::Js { .. }) {
+            if matches!(req.spec, AssetSpec::Js(_)) {
                 return Err(eco_vec![SourceDiagnostic::error(
                     req.span,
                     "asset.js: internal error: this entry was not built with its group",
@@ -947,50 +948,17 @@ impl Resolver {
     ) -> SourceResult<ResolvedAsset> {
         let _scope = typst_timing::TimingScope::with_span(spec.kind(), Some(span.into_raw()));
         let mut built = match spec {
-            AssetSpec::File { file } => file::build(*file, &self.ctx.root, span, rec)?,
-            AssetSpec::Sass {
-                source,
-                format,
-                minify,
-            } => sass::build(source, *format, *minify, &self.ctx.root, span, rec)?,
+            AssetSpec::File(spec) => file::build(spec, &self.ctx.root, span, rec)?,
+            AssetSpec::Sass(spec) => sass::build(spec, &self.ctx.root, span, rec)?,
             // `Raw` is in-memory bytes — it can't fail, so it needs no span.
-            AssetSpec::Raw { bytes, ext } => raw::build(bytes.clone(), ext.clone()),
-            AssetSpec::Svg { source, minify, id } => {
-                svg::build(source, *minify, id, &self.ctx.root, span, rec, warnings)?
+            AssetSpec::Raw(spec) => raw::build(spec),
+            AssetSpec::Svg(spec) => svg::build(spec, &self.ctx.root, span, rec, warnings)?,
+            AssetSpec::Image(spec) => {
+                image::build(world, spec, &self.ctx.root, &self.packages, span, rec)?
             }
-            AssetSpec::Image {
-                source,
-                width,
-                height,
-                fit,
-                filter,
-                format,
-                quality,
-            } => image::build(
+            AssetSpec::Typst(spec) => typst_doc::build(
                 world,
-                source,
-                *width,
-                *height,
-                *fit,
-                *filter,
-                *format,
-                *quality,
-                &self.ctx.root,
-                &self.packages,
-                span,
-                rec,
-            )?,
-            AssetSpec::Typst {
-                input,
-                format,
-                ppi,
-                minify,
-            } => typst_doc::build(
-                world,
-                input,
-                *format,
-                *ppi,
-                *minify,
+                spec,
                 &self.ctx.root,
                 &self.packages,
                 span,
@@ -998,7 +966,7 @@ impl Resolver {
                 warnings,
                 diag_sources,
             )?,
-            AssetSpec::Js { .. } => unreachable!("built in groups by `prebuild_js_groups`"),
+            AssetSpec::Js(_) => unreachable!("built in groups by `prebuild_js_groups`"),
         };
         self.cache.absorb(&mut built);
         Ok(resolved_asset(&self.ctx, spec.clone(), span, built))

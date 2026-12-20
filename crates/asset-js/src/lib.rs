@@ -62,14 +62,79 @@ use rolldown_plugin::{
     PluginContext, SharedLoadPluginContext,
 };
 use typst_library::diag::{HintedStrResult, HintedString};
-use typst_library::foundations::{Array, Bytes, Dict, Smart, Value, cast};
+use typst_library::foundations::{Array, Bytes, Cast, Dict, Smart, Value, cast};
 use typst_syntax::{FileId, Span, VirtualRoot};
 
-pub use twyla_core::asset::js::{Format, GroupBuilt, JsOptions, Platform};
-use twyla_core::asset::{AssetInput, Built, Companion, CompanionKind, resolve_path, sha256};
+use twyla_core::asset::{
+    AssetInput, Built, Companion, CompanionKind, resolve_path, ser_file_id, sha256,
+};
 use twyla_core::emit::Emit;
 use twyla_core::project::AssetContext;
 use twyla_watch::ledger::DepRecorder;
+
+/// `format`: what kind of script to produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    /// An ES module.
+    Esm,
+    /// An immediately-invoked function expression: a classic script.
+    Iife,
+}
+
+/// `platform`: the environment the bundle runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Platform {
+    Browser,
+    Node,
+    Neutral,
+}
+
+/// Every `asset.js` option except the entry, normalized at spec time to the
+/// plain strings rolldown takes (typst values already JSON-encoded), so it's
+/// hashable and comparable. Entries with equal options can share a build.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct JsOptions {
+    pub minify: bool,
+    pub sourcemap: bool,
+    pub target: Option<EcoString>,
+    pub format: Format,
+    /// Resolved from `Smart`: always `false` for `iife`.
+    pub split: bool,
+    pub platform: Platform,
+    pub external: Vec<EcoString>,
+    /// Flattened `define`: dotted key → JSON-encoded leaf, in dict order.
+    pub define: Vec<(EcoString, EcoString)>,
+    /// Virtual module specifier → its JSON source.
+    pub modules: Vec<(EcoString, EcoString)>,
+    /// Global name → (module specifier, export name; `None` = default).
+    pub inject: Vec<(EcoString, EcoString, Option<EcoString>)>,
+}
+
+/// Concrete specification for a JavaScript/TypeScript/JSX asset (`asset.js`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct JsSpec {
+    /// The entry module, a project file.
+    #[serde(serialize_with = "ser_file_id")]
+    pub entry: FileId,
+    /// Every other `asset.js` field. Two entries with equal options can
+    /// share one rolldown build.
+    pub options: JsOptions,
+}
+
+/// Every `asset.js` entry of one group, built together: each entry's
+/// [`Built`] (in input order), or the errors that failed the whole group.
+/// Warnings are kept on failure too.
+pub struct GroupBuilt {
+    pub result: Result<Vec<Built>, Vec<String>>,
+    /// Rendered rolldown warnings (`file:line` and a code frame).
+    pub warnings: Vec<String>,
+    /// rolldown builds run: one per `tsconfig.json` governing the entries
+    /// (normally one).
+    pub rolldown_builds: usize,
+}
 
 /// Remove the trailing `//# sourceMappingURL=..` line rolldown appends to a
 /// chunk built with `sourcemap: true`.
@@ -109,84 +174,89 @@ cast! {
     },
 }
 
-/// Validate and normalize `asset.js` element fields into its entry `FileId`
-/// and [`JsOptions`].
-#[allow(clippy::too_many_arguments)]
-pub fn parse_spec(
-    path: &AssetInput,
-    span: Span,
-    minify: bool,
-    sourcemap: bool,
-    target: Option<EcoString>,
-    format: Format,
-    split: Smart<bool>,
-    platform: Platform,
-    external: Vec<EcoString>,
-    define_dict: &Dict,
-    modules_dict: &Dict,
-    inject_dict: &Dict,
-) -> HintedStrResult<(FileId, JsOptions)> {
-    let entry = match path {
-        AssetInput::Path(path) => {
-            let entry = resolve_path(path, span)?;
-            // Bundling reads only the project (see `SandboxFs`), and the
-            // resolver groups entries by their project path.
-            if !matches!(entry.root(), VirtualRoot::Project) {
+impl JsSpec {
+    /// Validate and normalize `asset.js` element fields into a [`JsSpec`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_fields(
+        path: &AssetInput,
+        span: Span,
+        minify: bool,
+        sourcemap: bool,
+        target: Option<EcoString>,
+        format: Format,
+        split: Smart<bool>,
+        platform: Platform,
+        external: Vec<EcoString>,
+        define_dict: &Dict,
+        modules_dict: &Dict,
+        inject_dict: &Dict,
+    ) -> HintedStrResult<Self> {
+        let entry = match path {
+            AssetInput::Path(path) => {
+                let entry = resolve_path(path, span)?;
+                // Bundling reads only the project (see `SandboxFs`), and the
+                // resolver groups entries by their project path.
+                if !matches!(entry.root(), VirtualRoot::Project) {
+                    return Err(HintedString::new(
+                        "asset.js can only bundle a project file, not a package file".into(),
+                    )
+                    .with_hint(
+                        "call asset.js with a path from the project, not from inside a package",
+                    ));
+                }
+                entry
+            }
+            AssetInput::Bytes(_) => {
                 return Err(HintedString::new(
-                    "asset.js can only bundle a project file, not a package file".into(),
+                    "asset.js needs a file path, not bytes".into(),
                 )
                 .with_hint(
-                    "call asset.js with a path from the project, not from inside a package",
+                    "imports resolve relative to the entry's location, so it must be a project file",
                 ));
             }
-            entry
-        }
-        AssetInput::Bytes(_) => {
-            return Err(HintedString::new("asset.js needs a file path, not bytes".into())
-                .with_hint("imports resolve relative to the entry's location, so it must be a project file"));
-        }
-    };
+        };
 
-    let split = match (format, split) {
-        (Format::Iife, Smart::Custom(true)) => {
-            return Err(HintedString::new(
-                "`split: true` can't be used with `format: \"iife\"`".into(),
-            )
-            .with_hint("a classic script can't load chunks; use `format: \"esm\"` to split"));
+        let split = match (format, split) {
+            (Format::Iife, Smart::Custom(true)) => {
+                return Err(HintedString::new(
+                    "`split: true` can't be used with `format: \"iife\"`".into(),
+                )
+                .with_hint("a classic script can't load chunks; use `format: \"esm\"` to split"));
+            }
+            (Format::Iife, _) => false,
+            (Format::Esm, split) => split.unwrap_or(true),
+        };
+
+        let mut define = Vec::new();
+        flatten_define("", define_dict, &mut define)?;
+
+        let mut modules = Vec::new();
+        for (specifier, value) in modules_dict {
+            modules.push((specifier.as_str().into(), json(value)?));
         }
-        (Format::Iife, _) => false,
-        (Format::Esm, split) => split.unwrap_or(true),
-    };
 
-    let mut define = Vec::new();
-    flatten_define("", define_dict, &mut define)?;
+        let mut inject = Vec::new();
+        for (name, value) in inject_dict {
+            let InjectFrom(module, export) = value.clone().cast::<InjectFrom>()?;
+            inject.push((name.as_str().into(), module, export));
+        }
 
-    let mut modules = Vec::new();
-    for (specifier, value) in modules_dict {
-        modules.push((specifier.as_str().into(), json(value)?));
+        Ok(Self {
+            entry,
+            options: JsOptions {
+                minify,
+                sourcemap,
+                target,
+                format,
+                split,
+                platform,
+                external,
+                define,
+                modules,
+                inject,
+            },
+        })
     }
-
-    let mut inject = Vec::new();
-    for (name, value) in inject_dict {
-        let InjectFrom(module, export) = value.clone().cast::<InjectFrom>()?;
-        inject.push((name.as_str().into(), module, export));
-    }
-
-    Ok((
-        entry,
-        JsOptions {
-            minify,
-            sourcemap,
-            target,
-            format,
-            split,
-            platform,
-            external,
-            define,
-            modules,
-            inject,
-        },
-    ))
 }
 
 /// Flatten a `define` dict into dotted keys with JSON-encoded leaves.

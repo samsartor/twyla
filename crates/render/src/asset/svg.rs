@@ -5,7 +5,7 @@ use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 use typst_library::loading::Encoding;
 
-pub(crate) use twyla_asset_svg::{SvgId, build};
+pub(crate) use twyla_asset_svg::{SvgId, SvgSpec, build};
 
 /// Minify an SVG asset and optionally set an `id` on its root element.
 ///
@@ -54,7 +54,7 @@ asset_methods!(SvgAsset, spec, output, Some(Encoding::Utf8), extra {
         let elem = this.into_packed::<SvgAsset>().unwrap();
         let styles = context.styles()?;
         let spec = spec(&elem, styles)?;
-        if matches!(&spec, AssetSpec::Svg { id: SvgId::None, .. }) {
+        if matches!(&spec, AssetSpec::Svg(SvgSpec { id: SvgId::None, .. })) {
             return Err(::ecow::eco_format!(
                 "this svg asset has no root id; declare it with `id: auto` or `id: \"..\"`"
             )
@@ -83,11 +83,11 @@ const ELEM_ID_PENDING: &str = "__twyla-svg-id-pending__";
 /// Build an `asset.svg` element's [`AssetSpec`] from its (style-resolved)
 /// fields.
 fn spec(elem: &Packed<SvgAsset>, styles: StyleChain) -> HintedStrResult<AssetSpec> {
-    Ok(AssetSpec::Svg {
+    Ok(AssetSpec::Svg(SvgSpec {
         source: resolve_input(&elem.path, elem.span())?,
         minify: elem.minify.get(styles),
         id: elem.id.get_cloned(styles),
-    })
+    }))
 }
 
 fn output(elem: &Packed<SvgAsset>, styles: StyleChain) -> HintedStrResult<OutputReq> {
@@ -98,11 +98,11 @@ fn output(elem: &Packed<SvgAsset>, styles: StyleChain) -> HintedStrResult<Output
 /// entirely from `#set asset.svg(..)` on the style chain, so a markdown
 /// `![](icon.svg)` minifies under the same set rules.
 pub fn spec_from_styles(source: AssetSource, styles: StyleChain) -> AssetSpec {
-    AssetSpec::Svg {
+    AssetSpec::Svg(SvgSpec {
         source,
         minify: styles.get(SvgAsset::minify),
         id: styles.get_cloned(SvgAsset::id),
-    }
+    })
 }
 
 /// Default show: a bare `asset.svg(..)` emits and renders nothing.

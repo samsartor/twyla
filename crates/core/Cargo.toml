@@ -7,9 +7,7 @@ edition.workspace = true
 comemo.workspace = true
 ecow.workspace = true
 hex.workspace = true
-iddqd.workspace = true
 serde.workspace = true
-serde_json.workspace = true
 sha2.workspace = true
 twyla-watch.workspace = true
 typst-kit = { workspace = true, features = ["system-packages", "system-downloader"] }
@@ -20,6 +18,3 @@ url.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
 typst-kit = { workspace = true, features = ["vendor-openssl"] }
-
-[dev-dependencies]
-tempfile.workspace = true

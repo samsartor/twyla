@@ -6,7 +6,10 @@ use typst::syntax::package::PackageSpec;
 use typst::syntax::{FileId, RootedPath, VirtualPath, VirtualRoot};
 
 use super::*;
-use crate::asset::{AssetSource, image, sass, svg};
+use crate::asset::{
+    AssetSource, FileSpec, ImageSpec, JsSpec, RawSpec, SassSpec, SvgSpec, TypstSpec, image, js,
+    sass, svg,
+};
 
 fn project(path: &str) -> FileId {
     FileId::new(RootedPath::new(
@@ -22,17 +25,17 @@ fn project(path: &str) -> FileId {
 fn spec_json_is_pinned() {
     let cases = [
         (
-            AssetSpec::File {
+            AssetSpec::File(FileSpec {
                 file: project("static/a.png"),
-            },
+            }),
             json!({"kind": "file", "file": {"package": null, "path": "/static/a.png"}}),
         ),
         (
-            AssetSpec::Sass {
+            AssetSpec::Sass(SassSpec {
                 source: AssetSource::File(project("style/main.scss")),
                 format: sass::Format::Auto,
                 minify: true,
-            },
+            }),
             json!({
                 "kind": "sass",
                 "source": {"file": {"package": null, "path": "/style/main.scss"}},
@@ -41,10 +44,10 @@ fn spec_json_is_pinned() {
             }),
         ),
         (
-            AssetSpec::Raw {
+            AssetSpec::Raw(RawSpec {
                 bytes: Bytes::new(b"hi".to_vec()),
                 ext: Some("txt".into()),
-            },
+            }),
             json!({
                 "kind": "raw",
                 "bytes": "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
@@ -52,11 +55,11 @@ fn spec_json_is_pinned() {
             }),
         ),
         (
-            AssetSpec::Svg {
+            AssetSpec::Svg(SvgSpec {
                 source: AssetSource::Bytes(Bytes::new(b"hi".to_vec())),
                 minify: false,
                 id: svg::SvgId::Fixed("logo".into()),
-            },
+            }),
             json!({
                 "kind": "svg",
                 "source": {"bytes": "sha256:8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"},
@@ -65,7 +68,7 @@ fn spec_json_is_pinned() {
             }),
         ),
         (
-            AssetSpec::Image {
+            AssetSpec::Image(ImageSpec {
                 source: AssetSource::File(FileId::new(RootedPath::new(
                     VirtualRoot::Package(PackageSpec::from_str("@preview/pkg:1.2.3").unwrap()),
                     VirtualPath::new("img/x.jpg").unwrap(),
@@ -76,7 +79,7 @@ fn spec_json_is_pinned() {
                 filter: image::Filter::CatmullRom,
                 format: image::Format::Explicit(image::OutputFormat::Avif),
                 quality: 80,
-            },
+            }),
             json!({
                 "kind": "image",
                 "source": {"file": {"package": "@preview/pkg:1.2.3", "path": "/img/x.jpg"}},
@@ -86,6 +89,39 @@ fn spec_json_is_pinned() {
                 "filter": "catmull-rom",
                 "format": {"explicit": "avif"},
                 "quality": 80,
+            }),
+        ),
+        (
+            AssetSpec::Js(JsSpec {
+                entry: project("scripts/main.ts"),
+                options: js::JsOptions {
+                    minify: true,
+                    sourcemap: false,
+                    target: None,
+                    format: js::Format::Esm,
+                    split: true,
+                    platform: js::Platform::Browser,
+                    external: Vec::new(),
+                    define: Vec::new(),
+                    modules: Vec::new(),
+                    inject: Vec::new(),
+                },
+            }),
+            json!({
+                "kind": "js",
+                "entry": {"package": null, "path": "/scripts/main.ts"},
+                "options": {
+                    "minify": true,
+                    "sourcemap": false,
+                    "target": null,
+                    "format": "esm",
+                    "split": true,
+                    "platform": "browser",
+                    "external": [],
+                    "define": [],
+                    "modules": [],
+                    "inject": [],
+                },
             }),
         ),
     ];
@@ -103,9 +139,9 @@ fn key_ignores_interning_order() {
     // Intern a fresh id first, so the ids below get different raw numbers
     // than they would otherwise; the keys can't tell.
     let _ = project("cache-test/padding.png");
-    let a = SpecKey::new(&AssetSpec::File {
+    let a = SpecKey::new(&AssetSpec::File(FileSpec {
         file: project("cache-test/a.png"),
-    });
+    }));
     let expected = json!({"kind": "file", "file": {"package": null, "path": "/cache-test/a.png"}});
     assert_eq!(a.json, expected);
     let bytes = serde_json::to_vec(&expected).unwrap();
@@ -120,11 +156,13 @@ fn inline_content_is_an_unstable_placeholder() {
     use crate::asset::typst_doc::{Format, TypstInput};
     use typst::foundations::NativeElement;
     use typst::text::TextElem;
-    let spec = |text: &str| AssetSpec::Typst {
-        input: TypstInput::Content(TextElem::new(text.into()).pack()),
-        format: Format::Svg,
-        ppi: 0,
-        minify: false,
+    let spec = |text: &str| {
+        AssetSpec::Typst(TypstSpec {
+            input: TypstInput::Content(TextElem::new(text.into()).pack()),
+            format: Format::Svg,
+            ppi: 0,
+            minify: false,
+        })
     };
     let (a, b) = (spec("a"), spec("b"));
     assert!(!a.is_stable());

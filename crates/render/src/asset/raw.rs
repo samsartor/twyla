@@ -6,7 +6,7 @@ use ecow::EcoString;
 use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Bytes, Packed, ShowFn, Str, StyleChain, cast, elem, func, scope};
 
-pub(crate) use twyla_core::asset::raw::build;
+pub(crate) use twyla_core::asset::raw::{RawSpec, build};
 
 /// Emit inline data verbatim as an asset.
 ///
@@ -31,10 +31,10 @@ pub struct RawAsset {
 asset_methods!(RawAsset, spec, output, None);
 
 fn spec(elem: &Packed<RawAsset>, styles: StyleChain) -> HintedStrResult<AssetSpec> {
-    Ok(AssetSpec::Raw {
+    Ok(AssetSpec::Raw(RawSpec {
         bytes: elem.data.clone().into_bytes(),
         ext: Some(elem.extension.get_cloned(styles)),
-    })
+    }))
 }
 
 fn output(elem: &Packed<RawAsset>, styles: StyleChain) -> HintedStrResult<OutputReq> {

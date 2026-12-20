@@ -7,13 +7,20 @@ use twyla_watch::ledger::{DepRecorder, annotate};
 use typst_library::diag::{SourceDiagnostic, SourceResult};
 use typst_syntax::{FileId, Span};
 
-use super::Built;
+use super::{Built, ser_file_id};
 use crate::emit::Emit;
+
+/// Spec for a verbatim project-file asset (`asset.file`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct FileSpec {
+    #[serde(serialize_with = "ser_file_id")]
+    pub file: FileId,
+}
 
 /// Fingerprint the file by streaming it through the recorder (never holding
 /// it in memory) and emit it as a copy of the source path.
-pub fn build(file: FileId, root: &Path, span: Span, rec: &DepRecorder) -> SourceResult<Built> {
-    let path = root.join(file.vpath().get_without_slash());
+pub fn build(spec: &FileSpec, root: &Path, span: Span, rec: &DepRecorder) -> SourceResult<Built> {
+    let path = root.join(spec.file.vpath().get_without_slash());
     let err = |err: std::io::Error| {
         eco_vec![SourceDiagnostic::error(
             span,

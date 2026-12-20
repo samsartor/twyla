@@ -38,7 +38,8 @@ use typst_library::visualize::{
 };
 
 use crate::asset::{
-    AssetSource, AssetSpec, OutputReq, image, resolve_image_or_request, resolve_or_request, svg,
+    AssetSource, AssetSpec, FileSpec, OutputReq, RawSpec, image, resolve_image_or_request,
+    resolve_or_request, svg,
 };
 
 /// Install twyla's native HTML rules into a freshly built library's
@@ -250,11 +251,11 @@ const IMAGE_RULE: ShowFn<ImageElem> = |elem, engine, styles| {
         )
     } else {
         let spec = match file {
-            Some(file) => AssetSpec::File { file },
-            None => AssetSpec::Raw {
+            Some(file) => AssetSpec::File(FileSpec { file }),
+            None => AssetSpec::Raw(RawSpec {
                 bytes: loaded.data.clone(),
                 ext: image_ext(&loaded.data),
-            },
+            }),
         };
         (
             resolve_or_request(engine, spec, span, OutputReq::Auto),

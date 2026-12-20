@@ -5,7 +5,7 @@ use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 use typst_library::loading::Encoding;
 
-pub(crate) use twyla_asset_sass::{Format, build};
+pub(crate) use twyla_asset_sass::{Format, SassSpec, build};
 
 /// Compile a Sass/SCSS file to a fingerprinted CSS asset.
 ///
@@ -48,11 +48,11 @@ asset_methods!(SassAsset, spec, output, Some(Encoding::Utf8));
 /// fields: the source path plus the `minify` flag (so the minified and expanded
 /// builds of one file are distinct assets).
 fn spec(elem: &Packed<SassAsset>, styles: StyleChain) -> HintedStrResult<AssetSpec> {
-    Ok(AssetSpec::Sass {
+    Ok(AssetSpec::Sass(SassSpec {
         source: resolve_input(&elem.path, elem.span())?,
         format: elem.format.get(styles),
         minify: elem.minify.get(styles),
-    })
+    }))
 }
 
 fn output(elem: &Packed<SassAsset>, styles: StyleChain) -> HintedStrResult<OutputReq> {

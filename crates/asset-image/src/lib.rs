@@ -25,7 +25,6 @@ use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder, ImageFormat};
-pub use twyla_core::asset::image::{Filter, Fit, Format, OutputFormat};
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
 use twyla_watch::ledger::DepRecorder;
@@ -33,7 +32,7 @@ use typst_kit::packages::SystemPackages;
 use typst_layout::Page;
 use typst_library::World;
 use typst_library::diag::{HintedStrResult, LoadedWithin, SourceDiagnostic, SourceResult};
-use typst_library::foundations::{Bytes, Content, Smart, StyleChain};
+use typst_library::foundations::{AutoValue, Bytes, Cast, Content, Smart, StyleChain, cast};
 use typst_library::layout::{Abs, Frame, FrameItem, Point, Size};
 use typst_library::loading::{LoadSource, Loaded};
 use typst_library::text::families;
@@ -42,6 +41,124 @@ use typst_library::visualize::{
     VectorFormat,
 };
 use typst_syntax::{Span, Spanned};
+
+/// How an image is fit into the requested `width`×`height`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Fit {
+    /// Scale to fit *inside* the box, preserving aspect ratio (no crop).
+    Contain,
+    /// Scale and crop to *fill* the box, preserving aspect ratio.
+    Cover,
+    /// Scale to the exact dimensions, distorting aspect ratio.
+    Stretch,
+}
+
+/// Resampling filter used when scaling, mapped onto [`image`]'s [`FilterType`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Filter {
+    /// Nearest-neighbor — fastest, blocky.
+    Nearest,
+    /// Linear (triangle) filter.
+    Triangle,
+    /// Cubic (Catmull-Rom) filter.
+    CatmullRom,
+    /// Gaussian filter.
+    Gaussian,
+    /// Lanczos with window 3 — best downscaling quality.
+    Lanczos,
+}
+
+/// Output image format selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    /// Preserve the detected source format.
+    Auto,
+    /// Transcode to an explicit format.
+    Explicit(OutputFormat),
+}
+
+cast! {
+    Format,
+    self => match self {
+        Self::Auto => AutoValue.into_value(),
+        Self::Explicit(v) => v.into_value(),
+    },
+    _v: AutoValue => Self::Auto,
+    v: OutputFormat => Self::Explicit(v),
+}
+
+impl Format {
+    pub fn explicit(self) -> Option<OutputFormat> {
+        match self {
+            Self::Auto => None,
+            Self::Explicit(format) => Some(format),
+        }
+    }
+}
+
+/// An explicitly selected raster output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutputFormat {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Avif,
+}
+
+impl OutputFormat {
+    /// The output file extension (also the static server's Content-Type key).
+    pub fn ext(self) -> &'static str {
+        match self {
+            OutputFormat::Png => "png",
+            OutputFormat::Jpeg => "jpg",
+            OutputFormat::Gif => "gif",
+            OutputFormat::Webp => "webp",
+            OutputFormat::Avif => "avif",
+        }
+    }
+}
+
+/// Concrete specification for a raster/vector image asset (`asset.image`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct ImageSpec {
+    pub source: AssetSource,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fit: Fit,
+    pub filter: Filter,
+    pub format: Format,
+    pub quality: u8,
+}
+
+impl ImageSpec {
+    /// Assemble an [`ImageSpec`] from resolved parameters, validating the
+    /// dimensions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        source: AssetSource,
+        width: Option<i64>,
+        height: Option<i64>,
+        fit: Fit,
+        filter: Filter,
+        format: Format,
+        quality: u8,
+    ) -> HintedStrResult<Self> {
+        Ok(Self {
+            source,
+            width: validate_dim(width)?,
+            height: validate_dim(height)?,
+            fit,
+            filter,
+            format,
+            quality,
+        })
+    }
+}
 
 /// Validate a user-supplied dimension: positive, fits in `u32`. `None` passes
 /// through (the dimension is unconstrained).
@@ -87,21 +204,25 @@ fn output_format_from_detected(format: ImageFormat) -> Option<OutputFormat> {
 /// typst dependency of the page. A bytes-backed source is an inline image typst
 /// already loaded (no deps; the spec is keyed by content). Reports the output's
 /// pixel `dimensions` so the native rule can emit `<img width height>`.
-#[allow(clippy::too_many_arguments)]
 pub fn build(
     world: Tracked<dyn World + '_>,
-    source: &AssetSource,
-    width: Option<u32>,
-    height: Option<u32>,
-    fit: Fit,
-    filter: Filter,
-    format: Format,
-    quality: u8,
+    spec: &ImageSpec,
     root: &Path,
     packages: &SystemPackages,
     span: Span,
     rec: &DepRecorder,
 ) -> SourceResult<Built> {
+    let ImageSpec {
+        source,
+        width,
+        height,
+        fit,
+        filter,
+        format,
+        quality,
+    } = spec;
+    let (width, height, fit, filter, format, quality) =
+        (*width, *height, *fit, *filter, *format, *quality);
     // Read the source bytes from disk (tracking the file) or take the inline
     // bytes directly.
     let (stem, bytes) = match source {

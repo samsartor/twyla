@@ -19,21 +19,50 @@ use std::path::Path;
 
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use svgm_core::ast::{Attribute, Document, NodeKind};
-pub use twyla_core::asset::svg::SvgId;
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
 use twyla_watch::ledger::DepRecorder;
 use typst_library::diag::{SourceDiagnostic, SourceResult};
-use typst_library::foundations::Bytes;
+use typst_library::foundations::{AutoValue, Bytes, NoneValue, cast};
 use typst_syntax::Span;
+
+/// The `id` field's value: leave the root untouched, derive a stable id from
+/// the source content hash, or use a fixed string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SvgId {
+    None,
+    Auto,
+    Fixed(EcoString),
+}
+
+cast! {
+    SvgId,
+    self => match self {
+        Self::None => NoneValue.into_value(),
+        Self::Auto => AutoValue.into_value(),
+        Self::Fixed(v) => v.into_value(),
+    },
+    _v: NoneValue => Self::None,
+    _v: AutoValue => Self::Auto,
+    v: EcoString => Self::Fixed(v),
+}
+
+/// Concrete specification for an SVG asset (`asset.svg`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct SvgSpec {
+    pub source: AssetSource,
+    pub minify: bool,
+    /// Root-element `id` request (`none`/`auto`/fixed). Part of the key, so
+    /// differently-id'd uses of one file are distinct assets.
+    pub id: SvgId,
+}
 
 /// Minify the source (unless `minify: false`) and inject the requested root
 /// `id`. When neither transformation applies the bytes pass through verbatim —
 /// `asset.svg(minify: false)` degenerates to a fingerprinted copy.
 pub fn build(
-    source: &AssetSource,
-    minify: bool,
-    id: &SvgId,
+    spec: &SvgSpec,
     root: &Path,
     span: Span,
     rec: &DepRecorder,
@@ -41,7 +70,7 @@ pub fn build(
 ) -> SourceResult<Built> {
     // Read the source bytes from disk (tracking the file) or take the inline
     // bytes directly — same split as `image::build`.
-    let (stem, bytes) = match source {
+    let (stem, bytes) = match &spec.source {
         AssetSource::File(file) => {
             let on_disk = root.join(file.vpath().get_without_slash());
             let bytes = rec.read(&on_disk).map_err(|err| err_at(span, err))?;
@@ -54,8 +83,8 @@ pub fn build(
         AssetSource::Bytes(bytes) => (None, bytes.to_vec()),
     };
 
-    let out = process(&bytes, minify, id, span, warnings)?;
-    let elem_id = match id {
+    let out = process(&bytes, spec.minify, &spec.id, span, warnings)?;
+    let elem_id = match &spec.id {
         SvgId::None => None,
         SvgId::Fixed(s) => Some(s.to_string()),
         SvgId::Auto => Some(auto_id(&bytes).to_string()),
@@ -207,9 +236,11 @@ mod tests {
         let mut warnings = Vec::new();
         let raw = b"<!-- comment --><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><rect x=\"0\" y=\"0\" width=\"10\" height=\"10\"/></svg>";
         let built = build(
-            &AssetSource::Bytes(Bytes::new(raw.to_vec())),
-            true,
-            &SvgId::Fixed("icon".into()),
+            &SvgSpec {
+                source: AssetSource::Bytes(Bytes::new(raw.to_vec())),
+                minify: true,
+                id: SvgId::Fixed("icon".into()),
+            },
             &root,
             Span::detached(),
             &rec,
@@ -231,9 +262,11 @@ mod tests {
         let mut warnings = Vec::new();
         let raw = b"<svg id=\"old\" xmlns=\"http://www.w3.org/2000/svg\"/>";
         let built = build(
-            &AssetSource::Bytes(Bytes::new(raw.to_vec())),
-            false,
-            &SvgId::Auto,
+            &SvgSpec {
+                source: AssetSource::Bytes(Bytes::new(raw.to_vec())),
+                minify: false,
+                id: SvgId::Auto,
+            },
             &root,
             Span::detached(),
             &rec,
@@ -256,9 +289,11 @@ mod tests {
 
         let mut warnings = Vec::new();
         let built = build(
-            &AssetSource::Bytes(Bytes::new(broken.to_vec())),
-            true,
-            &SvgId::None,
+            &SvgSpec {
+                source: AssetSource::Bytes(Bytes::new(broken.to_vec())),
+                minify: true,
+                id: SvgId::None,
+            },
             &root,
             Span::detached(),
             &rec,
@@ -270,9 +305,11 @@ mod tests {
 
         let mut warnings = Vec::new();
         let err = build(
-            &AssetSource::Bytes(Bytes::new(broken.to_vec())),
-            true,
-            &SvgId::Auto,
+            &SvgSpec {
+                source: AssetSource::Bytes(Bytes::new(broken.to_vec())),
+                minify: true,
+                id: SvgId::Auto,
+            },
             &root,
             Span::detached(),
             &rec,

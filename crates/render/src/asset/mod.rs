@@ -102,10 +102,98 @@ use typst_library::introspection::{History, Introspect, Introspector};
 use typst_library::loading::{Encoding, Readable};
 use typst_utils::hash128;
 
+pub use twyla_asset_image::ImageSpec;
+pub use twyla_asset_js::JsSpec;
+pub use twyla_asset_sass::SassSpec;
+pub use twyla_asset_svg::SvgSpec;
+pub use twyla_asset_typst::TypstSpec;
 pub use twyla_core::asset::{
-    ASSET_PENDING, AssetInput, AssetSource, AssetSpec, Built, Companion, CompanionKind,
+    ASSET_PENDING, AssetInput, AssetSource, Built, Companion, CompanionKind, FileSpec, RawSpec,
     StableFileId, decode, decode_empty, resolve_input, resolve_path, sha256,
 };
+
+// ---------------------------------------------------------------------------
+// Keys: AssetSpec -> AssetRequest -> Asset
+// ---------------------------------------------------------------------------
+
+/// What produces an asset's bytes — the cache/store key. An asset's output is
+/// a pure function of its spec, so this is what every map keys on.
+///
+/// In-process maps key on its `Hash`/`Eq`. The on-disk cache keys on its
+/// [`Serialize`](serde::Serialize) form instead: `Hash` isn't stable across
+/// processes (interned [`FileId`](typst::syntax::FileId)s, typst's `Content`
+/// hashing vtable addresses and spans). Serialization is one-way (no
+/// `Deserialize`): a cache hit re-serializes the requested spec and compares.
+/// File ids serialize as their package + path, and in-memory bytes as their
+/// SHA-256, so the key never embeds source data.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum AssetSpec {
+    File(FileSpec),
+    Sass(SassSpec),
+    Raw(RawSpec),
+    Svg(SvgSpec),
+    Image(ImageSpec),
+    Typst(TypstSpec),
+    Js(JsSpec),
+}
+
+impl AssetSpec {
+    /// The `asset.*` function that requested this spec, e.g. `"asset.image"`.
+    /// Names the spec's build in a `TWYLA_TIMING` trace.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::File(_) => "asset.file",
+            Self::Sass(_) => "asset.sass",
+            Self::Raw(_) => "asset.raw",
+            Self::Svg(_) => "asset.svg",
+            Self::Image(_) => "asset.image",
+            Self::Typst(_) => "asset.typst",
+            Self::Js(_) => "asset.js",
+        }
+    }
+
+    /// Whether this spec's [serialized form](serde::Serialize) means the
+    /// same thing in every process, so a cache entry written for it can be
+    /// loaded back by a later run. Only inline `asset.typst` content isn't:
+    /// it serializes as a process-local placeholder.
+    pub fn is_stable(&self) -> bool {
+        match self {
+            AssetSpec::Typst(spec) => spec.is_stable(),
+            _ => true,
+        }
+    }
+
+    /// A short `kind source` label, e.g. for a warning that has lost its span.
+    pub fn describe(&self) -> String {
+        fn src(s: &AssetSource) -> String {
+            match s {
+                AssetSource::File(id) => id.vpath().get_with_slash().to_string(),
+                AssetSource::Bytes(b) => format!("<{} bytes>", b.len()),
+            }
+        }
+        match self {
+            AssetSpec::File(FileSpec { file }) => format!("file {}", file.vpath().get_with_slash()),
+            AssetSpec::Sass(SassSpec { source, .. }) => format!("sass {}", src(source)),
+            AssetSpec::Raw(RawSpec { bytes, .. }) => format!("raw <{} bytes>", bytes.len()),
+            AssetSpec::Svg(SvgSpec { source, .. }) => format!("svg {}", src(source)),
+            AssetSpec::Image(ImageSpec {
+                source,
+                width,
+                height,
+                format,
+                ..
+            }) => format!("image {} {width:?}x{height:?} {format:?}", src(source)),
+            AssetSpec::Typst(TypstSpec { input, format, .. }) => match input {
+                typst_doc::TypstInput::File(id) => {
+                    format!("typst {} {format:?}", id.vpath().get_with_slash())
+                }
+                typst_doc::TypstInput::Content(_) => format!("typst <content> {format:?}"),
+            },
+            AssetSpec::Js(JsSpec { entry, .. }) => format!("js {}", entry.vpath().get_with_slash()),
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub enum OutputReq {

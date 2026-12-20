@@ -13,7 +13,7 @@ use super::{
     introspect_asset, resolve_or_request,
 };
 
-pub(crate) use twyla_asset_js::{Format, JsOptions, Platform, build_group};
+pub(crate) use twyla_asset_js::{Format, JsOptions, JsSpec, Platform, build_group};
 
 /// Bundle a JavaScript, TypeScript or JSX entry module — and everything it
 /// imports — into fingerprinted JS files with
@@ -276,7 +276,7 @@ impl JsAsset {
     ) -> HintedStrResult<Readable> {
         let elem = this.into_packed::<JsAsset>().unwrap();
         let spec = spec(&elem, context.styles()?)?;
-        let sourcemap = matches!(&spec, AssetSpec::Js { options, .. } if options.sourcemap);
+        let sourcemap = matches!(&spec, AssetSpec::Js(js) if js.options.sourcemap);
         let Some(asset) = introspect_asset(engine, spec, elem.span(), vec![OutputReq::Read]) else {
             return Ok(decode_empty(encoding));
         };
@@ -360,7 +360,7 @@ pub const SHOW_RULE: ShowFn<JsAsset> = |elem, engine, styles| {
 /// Build an `asset.js` element's [`AssetSpec`] from its (style-resolved)
 /// fields.
 fn spec(elem: &Packed<JsAsset>, styles: StyleChain) -> HintedStrResult<AssetSpec> {
-    let (entry, options) = twyla_asset_js::parse_spec(
+    Ok(AssetSpec::Js(JsSpec::from_fields(
         &elem.path,
         elem.span(),
         elem.minify.get(styles),
@@ -373,6 +373,5 @@ fn spec(elem: &Packed<JsAsset>, styles: StyleChain) -> HintedStrResult<AssetSpec
         &elem.define.get_cloned(styles),
         &elem.modules.get_cloned(styles),
         &elem.inject.get_cloned(styles),
-    )?;
-    Ok(AssetSpec::Js { entry, options })
+    )?))
 }

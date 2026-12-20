@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 comemo.workspace = true
 ecow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 twyla-asset-svg.workspace = true
 twyla-core.workspace = true
 twyla-watch.workspace = true

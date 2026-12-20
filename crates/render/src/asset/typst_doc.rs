@@ -6,7 +6,7 @@ use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 use typst_library::loading::Encoding;
 
-pub(crate) use twyla_asset_typst::{Format, TypstInput, TypstSource, build};
+pub(crate) use twyla_asset_typst::{Format, TypstInput, TypstSource, TypstSpec, build};
 
 /// Compile a typst document (content or a project `.typ` file) to a
 /// fingerprinted asset.
@@ -64,20 +64,12 @@ fn spec(elem: &Packed<TypstAsset>, styles: StyleChain) -> HintedStrResult<AssetS
         }
         TypstSource::Content(content) => TypstInput::Content(content.clone()),
     };
-    let ppi = match format {
-        Format::Png => elem.ppi.get(styles),
-        _ => 0,
-    };
-    let minify = match format {
-        Format::Svg => elem.minify.get(styles),
-        _ => false,
-    };
-    Ok(AssetSpec::Typst {
+    Ok(AssetSpec::Typst(TypstSpec::new(
         input,
         format,
-        ppi,
-        minify,
-    })
+        elem.ppi.get(styles),
+        elem.minify.get(styles),
+    )))
 }
 
 fn output(elem: &Packed<TypstAsset>, styles: StyleChain) -> HintedStrResult<OutputReq> {

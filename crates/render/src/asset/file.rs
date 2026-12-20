@@ -6,7 +6,7 @@ use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, PathOrStr, ShowFn, StyleChain, elem, func, scope};
 use typst_library::loading::Encoding;
 
-pub(crate) use twyla_core::asset::file::build;
+pub(crate) use twyla_core::asset::file::{FileSpec, build};
 
 /// Pulls in a file verbatim as an asset.
 ///
@@ -30,9 +30,9 @@ asset_methods!(FileAsset, spec, output, Some(Encoding::Utf8));
 /// keyed only by its path, so the style chain is unused (`_styles`); it takes
 /// one solely to share the [`asset_methods`] shape with the other elements.
 fn spec(elem: &Packed<FileAsset>, _styles: StyleChain) -> HintedStrResult<AssetSpec> {
-    Ok(AssetSpec::File {
+    Ok(AssetSpec::File(FileSpec {
         file: resolve_path(&elem.path, elem.span())?,
-    })
+    }))
 }
 
 fn output(elem: &Packed<FileAsset>, styles: StyleChain) -> HintedStrResult<OutputReq> {

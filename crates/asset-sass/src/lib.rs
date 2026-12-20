@@ -14,23 +14,63 @@ use std::io;
 use std::path::Path;
 
 use ecow::{eco_format, eco_vec};
-pub use twyla_core::asset::sass::{Format, Syntax};
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
 use twyla_watch::ledger::DepRecorder;
 use typst_library::diag::{SourceDiagnostic, SourceResult};
-use typst_library::foundations::Bytes;
+use typst_library::foundations::{AutoValue, Bytes, Cast, cast};
 use typst_syntax::Span;
 
-pub fn build(
-    source: &AssetSource,
-    format: Format,
-    minify: bool,
-    root: &Path,
-    span: Span,
-    rec: &DepRecorder,
-) -> SourceResult<Built> {
-    let style = if minify {
+/// Sass input syntax selection: infer it from a file extension, or specify it
+/// explicitly. Inline bytes cannot use [`Auto`](Self::Auto).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    /// Infer syntax from the source file's extension.
+    Auto,
+    /// Use an explicit input syntax.
+    Explicit(Syntax),
+}
+
+cast! {
+    Format,
+    self => match self {
+        Self::Auto => AutoValue.into_value(),
+        Self::Explicit(v) => v.into_value(),
+    },
+    _v: AutoValue => Self::Auto,
+    v: Syntax => Self::Explicit(v),
+}
+
+impl Format {
+    pub fn explicit(self) -> Option<Syntax> {
+        match self {
+            Self::Auto => None,
+            Self::Explicit(syntax) => Some(syntax),
+        }
+    }
+}
+
+/// An explicitly selected Sass input syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Syntax {
+    /// Indented Sass syntax (`.sass`).
+    Sass,
+    /// Brace-and-semicolon SCSS syntax (`.scss`).
+    Scss,
+}
+
+/// Concrete specification for a Sass/SCSS asset (`asset.sass`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct SassSpec {
+    pub source: AssetSource,
+    pub format: Format,
+    pub minify: bool,
+}
+
+pub fn build(spec: &SassSpec, root: &Path, span: Span, rec: &DepRecorder) -> SourceResult<Built> {
+    let style = if spec.minify {
         grass::OutputStyle::Compressed
     } else {
         grass::OutputStyle::Expanded
@@ -40,7 +80,7 @@ pub fn build(
     let sass_err =
         |e: Box<grass::Error>| eco_vec![SourceDiagnostic::error(span, eco_format!("sass: {e}"))];
 
-    let (stem, css) = match source {
+    let (stem, css) = match &spec.source {
         // The entry is read by grass itself (`from_path`), through the
         // recording fs like every import. Relative imports resolve against
         // the entry's directory; it's also the load path.
@@ -52,7 +92,7 @@ pub fn build(
                 _ => Syntax::Scss,
             };
             let mut options =
-                options.input_syntax(to_grass_syntax(format.explicit().unwrap_or(detected)));
+                options.input_syntax(to_grass_syntax(spec.format.explicit().unwrap_or(detected)));
             if let Some(parent) = path.parent() {
                 options = options.load_path(parent);
             }
@@ -62,7 +102,7 @@ pub fn build(
         // Imports are rooted at the project root, a stable and unsurprising
         // base for an otherwise location-free source.
         AssetSource::Bytes(bytes) => {
-            let syntax = to_grass_syntax(format.explicit().ok_or_else(|| {
+            let syntax = to_grass_syntax(spec.format.explicit().ok_or_else(|| {
                 eco_vec![
                     SourceDiagnostic::error(span, "sass byte sources require an explicit `format`")
                         .with_hint("set `format: \"scss\"` or `format: \"sass\"`")
@@ -161,9 +201,11 @@ mod tests {
         ]);
         let rec = DepRecorder::new();
         let built = build(
-            &AssetSource::File(file_id("styles/main.scss")),
-            Format::Auto,
-            true,
+            &SassSpec {
+                source: AssetSource::File(file_id("styles/main.scss")),
+                format: Format::Auto,
+                minify: true,
+            },
             &root,
             Span::detached(),
             &rec,
@@ -185,9 +227,11 @@ mod tests {
         let (root, _dir) = project(&[("styles/site.sass", "body\n  a\n    color: red\n")]);
         let rec = DepRecorder::new();
         let expanded = build(
-            &AssetSource::File(file_id("styles/site.sass")),
-            Format::Auto,
-            false,
+            &SassSpec {
+                source: AssetSource::File(file_id("styles/site.sass")),
+                format: Format::Auto,
+                minify: false,
+            },
             &root,
             Span::detached(),
             &rec,
@@ -202,9 +246,11 @@ mod tests {
         let (root, _dir) = project(&[]);
         let rec = DepRecorder::new();
         let err = build(
-            &AssetSource::Bytes(Bytes::new(b"a { color: red; }".to_vec())),
-            Format::Auto,
-            true,
+            &SassSpec {
+                source: AssetSource::Bytes(Bytes::new(b"a { color: red; }".to_vec())),
+                format: Format::Auto,
+                minify: true,
+            },
             &root,
             Span::detached(),
             &rec,
@@ -218,11 +264,13 @@ mod tests {
         let (root, _dir) = project(&[("_vars.scss", "$c: blue;")]);
         let rec = DepRecorder::new();
         let built = build(
-            &AssetSource::Bytes(Bytes::new(
-                b"@use \"vars\";\np { color: vars.$c; }".to_vec(),
-            )),
-            Format::Explicit(Syntax::Scss),
-            true,
+            &SassSpec {
+                source: AssetSource::Bytes(Bytes::new(
+                    b"@use \"vars\";\np { color: vars.$c; }".to_vec(),
+                )),
+                format: Format::Explicit(Syntax::Scss),
+                minify: true,
+            },
             &root,
             Span::detached(),
             &rec,

@@ -51,8 +51,7 @@ use std::sync::{Arc, LazyLock};
 
 use comemo::{Track, Tracked};
 use ecow::{EcoString, eco_format, eco_vec};
-pub use twyla_core::asset::typst_doc::{Format, TypstInput, TypstSource};
-use twyla_core::asset::{ASSET_PENDING, Built, sha256};
+use twyla_core::asset::{ASSET_PENDING, Built, StableFileId, sha256};
 use twyla_core::emit::Emit;
 use twyla_core::packages::RecordingWorld;
 use twyla_watch::ledger::DepRecorder;
@@ -63,14 +62,158 @@ use typst_layout::PagedDocument;
 use typst_library::Feature;
 use typst_library::diag::{SourceDiagnostic, SourceResult, Warned};
 use typst_library::engine::{Engine, Route, Sink, Traced};
-use typst_library::foundations::{Bytes, Content, Output, StyleChain, Target, TargetElem};
+use typst_library::foundations::{
+    Bytes, Cast, Content, Output, PathOrStr, StyleChain, Target, TargetElem, cast,
+};
 use typst_library::introspection::{EmptyIntrospector, Introspector, MAX_ITERS, analyze};
 use typst_library::layout::Abs;
 use typst_pdf::PdfOptions;
 use typst_syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
 use typst_utils::{LazyHash, Protected};
 
-/// Compile a typst document and serialize it to `format`.
+/// The `source` field's value: a path to a project `.typ` file, or an inline
+/// `content` value. A string casts to [`Path`](Self::Path) (a path, *not* text
+/// content); any other content casts to [`Content`](Self::Content).
+#[derive(Debug, Clone, PartialEq, Hash)]
+pub enum TypstSource {
+    /// A path to a `.typ` file, resolved relative to the calling file.
+    Path(PathOrStr),
+    /// An inline content value.
+    Content(Content),
+}
+
+cast! {
+    TypstSource,
+    self => match self {
+        Self::Path(v) => v.into_value(),
+        Self::Content(v) => v.into_value(),
+    },
+    // `PathOrStr` captures strings/paths first, so a string argument is a path
+    // (not auto-coerced to text content); everything else content-y is content.
+    v: PathOrStr => Self::Path(v),
+    v: Content => Self::Content(v),
+}
+
+/// The resolved document source carried in [`TypstSpec`]: a project file id,
+/// or a captured content value (content-addressed, like raw bytes).
+#[derive(Debug, Clone, Hash)]
+pub enum TypstInput {
+    /// A project `.typ` file, compiled as `main` (read + watched).
+    File(FileId),
+    /// An inline content value, compiled through a synthetic `main`.
+    Content(Content),
+}
+
+/// Content-addressed: two inline contents are the same input iff their
+/// typst hashes are equal. Typst's own `Content` equality is much looser than
+/// its `Hash` (it skips each element's location, label and span, among
+/// others), so a derived `PartialEq` would let two specs that hash apart
+/// compare equal. That breaks every map keyed by a spec: a lookup could land
+/// on an *equal* entry for a different spec (a bucket-tag collision is
+/// enough), skip the build, and leave the spec unresolved in the hash-keyed
+/// introspector — shipping a pending URL.
+impl PartialEq for TypstInput {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => a == b,
+            (Self::Content(a), Self::Content(b)) => {
+                typst_utils::hash128(a) == typst_utils::hash128(b)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TypstInput {}
+
+/// A file serializes as its stable id. Inline content has no stable
+/// serialization (its typst hash covers vtable addresses and interned
+/// spans), so it serializes as an explicit placeholder carrying that
+/// process-local hash: enough to keep distinct contents' cache entries apart
+/// within one run, never meaningful in another. Such a spec is
+/// [unstable](TypstSpec::is_stable), and the cache never loads one back.
+impl serde::Serialize for TypstInput {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(1))?;
+        match self {
+            Self::File(id) => map.serialize_entry("file", &StableFileId(*id))?,
+            Self::Content(content) => map.serialize_entry(
+                "content",
+                &serde_json::json!({
+                    "unstable-hash": format!("{:032x}", typst_utils::hash128(content)),
+                }),
+            )?,
+        }
+        map.end()
+    }
+}
+
+/// Output format for a compiled typst asset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Cast, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Format {
+    /// Scalable vector graphics (pages laid out, merged into one SVG).
+    Svg,
+    /// Raster PNG (rendered at `ppi` pixels per inch, pages stacked).
+    Png,
+    /// PDF document.
+    Pdf,
+    /// HTML document, compiled like the site's own pages.
+    Html,
+}
+
+impl Format {
+    /// The output file extension (also the static server's Content-Type key).
+    pub fn ext(self) -> &'static str {
+        match self {
+            Format::Svg => "svg",
+            Format::Png => "png",
+            Format::Pdf => "pdf",
+            Format::Html => "html",
+        }
+    }
+}
+
+/// Concrete specification for a compiled Typst document asset (`asset.typst`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct TypstSpec {
+    pub input: TypstInput,
+    pub format: Format,
+    /// `png` resolution in pixels per inch. Normalized to `0` for the other
+    /// formats, so it never fragments their output.
+    pub ppi: i64,
+    /// Minify `svg` output. Normalized to `false` for the other formats.
+    pub minify: bool,
+}
+
+impl TypstSpec {
+    /// Construct a [`TypstSpec`], normalizing format-specific fields so unused
+    /// options never fragment the cache key.
+    pub fn new(input: TypstInput, format: Format, ppi: i64, minify: bool) -> Self {
+        Self {
+            input,
+            format,
+            ppi: match format {
+                Format::Png => ppi,
+                _ => 0,
+            },
+            minify: match format {
+                Format::Svg => minify,
+                _ => false,
+            },
+        }
+    }
+
+    /// Whether this spec's serialized form means the same thing in every
+    /// process, so a cache entry written for it can be loaded back by a later
+    /// run. Inline content serializes as a process-local placeholder.
+    pub fn is_stable(&self) -> bool {
+        !matches!(self.input, TypstInput::Content(_))
+    }
+}
+
+/// Compile a typst document and serialize it to `spec.format`.
 ///
 /// Runs in-process against a **stock** [`Library`] (no twyla builtins), with
 /// fonts and the date delegated to the live `world`. A path source compiles
@@ -84,10 +227,7 @@ use typst_utils::{LazyHash, Protected};
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     world: Tracked<dyn World + '_>,
-    input: &TypstInput,
-    format: Format,
-    ppi: i64,
-    minify: bool,
+    spec: &TypstSpec,
     root: &Path,
     packages: &SystemPackages,
     span: Span,
@@ -95,6 +235,13 @@ pub fn build(
     warnings: &mut Vec<SourceDiagnostic>,
     diag_sources: &mut Vec<Source>,
 ) -> SourceResult<Built> {
+    let TypstSpec {
+        input,
+        format,
+        ppi,
+        minify,
+    } = spec;
+    let (format, ppi, minify) = (*format, *ppi, *minify);
     let (main_id, main_src, stem, content) = match input {
         TypstInput::File(file) => {
             // Compile the real project file as `main`; the sub-world reads it
@@ -439,10 +586,7 @@ mod tests {
         let mut sources = Vec::new();
         let raw = build(
             (&world as &dyn World).track(),
-            &TypstInput::File(id),
-            Format::Svg,
-            0,
-            false,
+            &TypstSpec::new(TypstInput::File(id), Format::Svg, 0, false),
             &root,
             &packages,
             Span::detached(),
@@ -464,10 +608,7 @@ mod tests {
         let rec = DepRecorder::new();
         let minified = build(
             (&world as &dyn World).track(),
-            &TypstInput::File(id),
-            Format::Svg,
-            0,
-            true,
+            &TypstSpec::new(TypstInput::File(id), Format::Svg, 0, true),
             &root,
             &packages,
             Span::detached(),
@@ -492,10 +633,7 @@ mod tests {
 
         let err = build(
             (&world as &dyn World).track(),
-            &TypstInput::Content(content),
-            Format::Html,
-            0,
-            false,
+            &TypstSpec::new(TypstInput::Content(content), Format::Html, 0, false),
             &root,
             &packages,
             Span::detached(),
@@ -505,5 +643,21 @@ mod tests {
         )
         .unwrap_err();
         assert!(err[0].message.contains("could not be resolved"));
+    }
+
+    /// Typst's `Content` equality ignores spans (and locations, labels…) but
+    /// its hash doesn't: inline-content inputs must follow the hash, or the
+    /// asset maps' `Eq`/`Hash` disagree.
+    #[test]
+    fn inline_content_inputs_compare_by_hash() {
+        let source = Source::detached("x");
+        let s1 = source.root().span();
+        let s2 = source.root().children().next().unwrap().span();
+        assert_ne!(s1, s2);
+        let a: Content = TextElem::packed("x").spanned(s1);
+        let b: Content = TextElem::packed("x").spanned(s2);
+        assert_eq!(a, b, "typst's own equality is span-blind");
+        assert_ne!(TypstInput::Content(a.clone()), TypstInput::Content(b));
+        assert_eq!(TypstInput::Content(a.clone()), TypstInput::Content(a));
     }
 }

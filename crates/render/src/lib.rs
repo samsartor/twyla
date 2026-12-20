@@ -1,9 +1,11 @@
 //! Site rendering, Typst compilation, asset resolution, and caching for twyla.
 //!
-//! Owns the Typst world and bundle fixed-point compiler, the concrete asset
-//! resolver and on-disk object store, native Typst builtins (`document`,
-//! `asset`, `raw-html`, reflection, examples), HTML rules, lints, redirects,
-//! and terminal progress reporting.
+//! Owns [`project::TwylaContext`] and site [`output::Output`] items, the
+//! [`asset::AssetSpec`] wrapping enum over concrete per-processor specs, the
+//! Typst world and bundle fixed-point compiler, the concrete asset resolver
+//! and on-disk object store, native Typst builtins (`document`, `asset`,
+//! `raw-html`, reflection, examples), HTML rules, lints, redirects, and
+//! terminal progress reporting.
 
 pub mod asset;
 pub mod cache;
