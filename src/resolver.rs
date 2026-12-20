@@ -269,6 +269,54 @@ impl Resolver {
         deps
     }
 
+    // -- compile lifecycle --------------------------------------------------
+
+    /// Prepare the resolver for a new compile:
+    /// 1. Revalidate cached assets (including `asset.js` groups and cached
+    ///    failures) against disk so changed deps are evicted before anything
+    ///    runs.
+    /// 2. Clear per-compile asset usage so dropped `.url()`s stop emitting.
+    /// 3. Reset per-compile `asset.js` group tracking and derived entry records.
+    /// 4. Clear discovered documents so inline documents are collected fresh.
+    pub fn begin_compile(&mut self) {
+        self.revalidate();
+        self.clear_asset_usage();
+        self.reset_js_groups();
+        self.clear_documents();
+    }
+
+    /// Prepare the resolver for a discovery pass and prebuild its asset
+    /// requests:
+    /// 1. Forget documents collected in the previous pass and reset the
+    ///    pass-local requested asset set (`pass_requested`).
+    /// 2. Build/apply `asset.js` groups first, because grouping must see every
+    ///    member of the pass before any entry is resolved.
+    /// 3. Prebuild all other uncached assets in parallel.
+    pub fn prepare_pass<'r>(
+        &mut self,
+        world: Tracked<dyn World + '_>,
+        reqs: impl IntoIterator<Item = &'r AssetReq>,
+    ) {
+        self.clear_documents();
+        self.begin_pass();
+        let reqs: Vec<&'r AssetReq> = reqs.into_iter().collect();
+        self.prebuild_js_groups(reqs.iter().copied());
+        self.prebuild_assets(world, reqs);
+    }
+
+    /// Finalize resolver state after a compile finishes (whether it
+    /// `succeeded` or failed):
+    /// 1. Prune cached `asset.js` groups to those used by this compile or the
+    ///    last successful one (always, so repeated failed compiles stay bounded).
+    /// 2. On success, sweep stale unstable on-disk cache entries and collect
+    ///    unreferenced cache objects.
+    pub fn finish_compile(&mut self, succeeded: bool) {
+        self.prune_js_groups(succeeded);
+        if succeeded {
+            self.tidy_cache();
+        }
+    }
+
     /// Build, in parallel, every spec among `reqs` that isn't resolved (or
     /// cached as failed) yet, and file the outcomes exactly as
     /// [`resolve_asset`](Self::resolve_asset) would. The per-request
@@ -280,7 +328,7 @@ impl Resolver {
     /// `asset.typst` figures) runs across all cores instead of one by one.
     /// `asset.js` specs are skipped: they're built in groups by
     /// [`prebuild_js_groups`](Self::prebuild_js_groups).
-    pub fn prebuild_assets<'r>(
+    fn prebuild_assets<'r>(
         &mut self,
         world: Tracked<dyn World + '_>,
         reqs: impl IntoIterator<Item = &'r AssetReq>,
@@ -447,12 +495,12 @@ impl Resolver {
         self.documents.iter().map(|stored| &**stored)
     }
 
-    /// Forget every discovered document. Called once at the start of each
-    /// compile: unlike assets (expensive to build, cached across recompiles),
-    /// documents are cheap to re-discover and their source `.typ` files are
-    /// already typst dependencies, so there's no reason to persist them — each
-    /// compile rediscovers the full set fresh.
-    pub fn clear_documents(&mut self) {
+    /// Forget every discovered document. Called at the start of each compile
+    /// and discovery pass: unlike assets (expensive to build, cached across
+    /// recompiles), documents are cheap to re-discover and their source `.typ`
+    /// files are already typst dependencies, so there's no reason to persist
+    /// them — each compile rediscovers the full set fresh.
+    fn clear_documents(&mut self) {
         self.documents = IdHashMap::new();
     }
 
@@ -467,7 +515,7 @@ impl Resolver {
 
     /// Start a discovery pass: forget which specs the previous pass
     /// requested (see `pass_requested`).
-    pub fn begin_pass(&mut self) {
+    fn begin_pass(&mut self) {
         self.pass_requested.clear();
     }
 
@@ -475,7 +523,7 @@ impl Resolver {
     /// at the start of each compile: assets themselves persist across recompiles,
     /// but their usage is rebuilt from scratch as this compile re-discovers
     /// requests, so a call site that dropped its `.url()` stops emitting the file.
-    pub fn clear_asset_usage(&mut self) {
+    fn clear_asset_usage(&mut self) {
         if self.assets.is_empty() {
             return;
         }
@@ -491,7 +539,7 @@ impl Resolver {
     /// derived from the last compile's groups (every pass derives them
     /// afresh, see [`prebuild_js_groups`](Self::prebuild_js_groups)), and
     /// mark every cached group unused.
-    pub fn reset_js_groups(&mut self) {
+    fn reset_js_groups(&mut self) {
         self.assets
             .retain(|asset| !matches!(asset.spec, AssetSpec::Js { .. }));
         self.failed
@@ -530,7 +578,7 @@ impl Resolver {
     /// it no longer holds ([`Cache::sweep_unstable`]), then the objects
     /// nothing refers to ([`Cache::collect`]). Called after every successful
     /// compile.
-    pub fn tidy_cache(&self) {
+    fn tidy_cache(&self) {
         let keep = self
             .assets
             .iter()
@@ -547,7 +595,7 @@ impl Resolver {
     /// attempts serve makes in a row. A failed compile may not have reached
     /// every group, so it also keeps the last successful compile's (ready
     /// for when the error is fixed; their deps stay watched).
-    pub fn prune_js_groups(&mut self, succeeded: bool) {
+    fn prune_js_groups(&mut self, succeeded: bool) {
         for group in self.js_groups.values_mut() {
             if succeeded {
                 group.kept = group.used;
@@ -575,7 +623,7 @@ impl Resolver {
     /// A failed group fails every member, each blamed at its own request.
     /// The group's warnings are queued once per pass, at the first member
     /// (they're about shared modules, not one entry).
-    pub fn prebuild_js_groups<'a>(&mut self, reqs: impl IntoIterator<Item = &'a AssetReq>) {
+    fn prebuild_js_groups<'a>(&mut self, reqs: impl IntoIterator<Item = &'a AssetReq>) {
         // This pass's members, by group. Keyed by (path, id): the path gives
         // the build order, and the id keeps distinct entries distinct.
         type Members = BTreeMap<(PathBuf, u16), (FileId, Span)>;
@@ -960,7 +1008,7 @@ impl Resolver {
     /// survives seeds the next one. Documents aren't revalidated — they're
     /// cleared and re-discovered each compile
     /// ([`clear_documents`](Self::clear_documents)).
-    pub fn revalidate(&mut self) {
+    fn revalidate(&mut self) {
         let mut reads = 0;
         // An evicted `asset.js` group takes no per-entry records with it:
         // those are rederived every compile (see `reset_js_groups`).

@@ -74,11 +74,7 @@ pub fn compile_bundle(
         progress,
     )
     .map_err(deduplicate);
-    // Bound the `asset.js` group cache, whether or not the compile succeeded.
-    resolver.prune_js_groups(output.is_ok());
-    if output.is_ok() {
-        resolver.tidy_cache();
-    }
+    resolver.finish_compile(output.is_ok());
     Warned {
         output,
         warnings: sink.warnings(),
@@ -94,19 +90,9 @@ fn compile_bundle_impl(
     resolver: &mut Resolver,
     progress: &MultiProgress,
 ) -> SourceResult<CompiledBundle> {
-    // Evict cached assets (built or failed) whose ledger deps changed since the
-    // last compile (no-op on the first compile / a fresh resolver). What
-    // survives seeds this compile.
-    resolver.revalidate();
-    // Asset *usage* (which assets are linked vs only inlined) is recomputed from
-    // this compile's requests, so a dropped `.url()` stops emitting the file.
-    resolver.clear_asset_usage();
-    // `asset.js` groups are re-formed from this compile's requests.
-    resolver.reset_js_groups();
-    // Documents are re-discovered from scratch each compile (cheap; their
-    // sources are typst deps), so drop the previous compile's set — otherwise a
-    // since-edited inline document would look like a conflicting one.
-    resolver.clear_documents();
+    // Revalidate cached assets against disk, reset per-compile usage/grouping
+    // state, and drop the previous compile's discovered documents.
+    resolver.begin_compile();
 
     let library = world.library();
     let empty = EmptyIntrospector;
@@ -542,37 +528,17 @@ fn discover_requests(
     progress: &MultiProgress,
     pass: usize,
 ) -> SourceResult<()> {
-    // Documents are collected afresh each pass: every pass replays every
-    // live request (see above), and a document whose body captured a value
-    // that changed since an earlier pass (a URL that was still pending, or
-    // that a regrouped `asset.js` changed) would otherwise conflict with its
-    // own earlier version, or linger under a stale auto output.
-    resolver.clear_documents();
-    resolver.begin_pass();
-    let assets = introspections
+    let asset_reqs: Vec<_> = introspections
         .iter()
-        .filter(|i| i.downcast::<AssetReqIntrospect>().is_some())
-        .count();
+        .filter_map(|i| i.downcast::<AssetReqIntrospect>())
+        .map(|req| &req.0)
+        .collect();
     // Ends (clears) when this function returns.
-    let bar = progress::phase(progress, format!("assets {pass}"), Some(assets));
+    let bar = progress::phase(progress, format!("assets {pass}"), Some(asset_reqs.len()));
     let _scope = typst_timing::TimingScope::new("resolve assets");
-    // Every `asset.js` request first: they're built in groups, which must
-    // know all of the pass's members before any is resolved.
-    resolver.prebuild_js_groups(
-        introspections
-            .iter()
-            .filter_map(|i| i.downcast::<AssetReqIntrospect>())
-            .map(|req| &req.0),
-    );
-    // Every other new asset next, all at once, in parallel; the loop below
-    // then finds each built (or failed) and records its usage.
-    resolver.prebuild_assets(
-        world,
-        introspections
-            .iter()
-            .filter_map(|i| i.downcast::<AssetReqIntrospect>())
-            .map(|req| &req.0),
-    );
+    // Reset pass-local document/usage tracking, then prebuild grouped and
+    // parallel assets before resolving each request below.
+    resolver.prepare_pass(world, asset_reqs);
     // Every failing request is reported, not just the first: a failed
     // `asset.js` group fails each of its members, at each one's call site.
     let mut errors = EcoVec::new();
