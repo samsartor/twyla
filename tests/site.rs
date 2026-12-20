@@ -133,25 +133,22 @@ fn intra_doc_anchor_is_fragment_only() {
     );
 }
 
-// --- raw-html resolution pass --------------------------------------------
+// --- raw-html ------------------------------------------------------------
 
 #[test]
-fn raw_html_marker_is_resolved_to_inline_svg() {
+fn raw_html_splices_inline_svg() {
     let docs = render();
     let diag = page(&docs, "diagram-demo/index.html");
 
-    // The SVG body is spliced inline...
+    // The SVG body is spliced inline verbatim, with no wrapper element.
     assert!(diag.contains("<svg"), "inline svg missing");
     assert!(
         diag.contains("viewBox=\"0 0 120 60\""),
         "svg attributes missing"
     );
-    // ...and the real marker tag is gone. (The *escaped* mention of the
-    // marker inside a <code> span — `&lt;script type="x-twyla-raw-html">`
-    // — is left untouched, so match the unescaped tag specifically.)
     assert!(
-        !diag.contains("<script type=\"x-twyla-raw-html\">"),
-        "raw-html marker survived into output",
+        !diag.contains("<script"),
+        "unexpected script wrapper in output:\n{diag}",
     );
 }
 

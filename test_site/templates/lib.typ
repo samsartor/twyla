@@ -1,10 +1,10 @@
 // test_site shared primitives.
 //
 // Deliberately independent of ~/Src/site's templates — test_site exists
-// to prove twyla's primitives (bundle routing, sys.inputs.base_url, the
-// raw-html resolution pass) work for a site that is NOT samsartor.com.
+// to prove twyla's primitives (bundle routing, sys.inputs.base_url,
+// raw-html) work for a site that is NOT samsartor.com.
 // Anything here that looks like a twyla feature (post enumeration,
-// heading slugs, raw-html) is author-side typst, exercised end-to-end.
+// heading slugs) is author-side typst, exercised end-to-end.
 
 // Project base URL, injected by twyla via `sys.inputs.base_url`
 // (`--base-url` / `TWYLA_BASE_URL`). Unset → empty → relative URLs.
@@ -29,17 +29,8 @@
   out.trim("-")
 }
 
-// Splice raw HTML through twyla's resolution pass: typst has no
-// `html.raw`, so the render binary rewrites `<script
-// type="x-twyla-raw-html">BODY</script>` back to inline BODY.
-#let raw-html(content) = html.elem(
-  "script",
-  attrs: (type: "x-twyla-raw-html"),
-  str(content),
-)
-
 // Inline an SVG colocated under content/, exercising both `read()` and
-// the raw-html pass. (The same file is also copied as a colocated asset
+// the `raw-html` builtin. (The same file is also copied as a colocated asset
 // by `twyla build`.)
 #let inline-svg(asset) = html.div(
   class: "figure",

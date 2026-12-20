@@ -934,8 +934,8 @@ fn asset_used_for_url_and_read_is_emitted_once() {
 
 /// The predicted pairing: `raw-html(asset.*.read())` splices an asset's resolved
 /// contents into the page unescaped. The default-`str` read feeds `raw-html`
-/// with no wrapper; the raw-html post-pass strips its placeholder wrapper, so
-/// the `<svg>` lands verbatim (not escaped, not a `<script>`).
+/// directly into `HtmlNode::Raw`, so the `<svg>` lands verbatim (not escaped,
+/// not wrapped in a `<script>`).
 #[test]
 fn raw_html_inlines_a_read_asset() {
     let (ctx, _dir) = site(&[
@@ -952,8 +952,8 @@ fn raw_html_inlines_a_read_asset() {
         "svg not spliced verbatim:\n{html}"
     );
     assert!(
-        !html.contains("x-twyla-raw-html"),
-        "raw-html wrapper not stripped:\n{html}"
+        !html.contains("<script"),
+        "unexpected script wrapper in output:\n{html}"
     );
     assert!(
         !html.contains("__twyla-asset-pending__"),

@@ -3,8 +3,8 @@
 twyla's integration fixture — a small, self-contained, turn-key twyla
 project used by `tests/site.rs`. It is **not** samsartor.com: its
 templates are deliberately independent so the tests prove twyla's
-engine primitives (bundle routing, `sys.inputs.base_url`, the
-`x-twyla-raw-html` resolution pass) aren't hardcoded to one site.
+engine primitives (bundle routing, `sys.inputs.base_url`, `raw-html`)
+aren't hardcoded to one site.
 
 What each page exercises:
 
@@ -13,7 +13,7 @@ What each page exercises:
 - `content/hello.typ` — headings + auto-slug ids, an intra-document
   anchor link (label → fragment-only href), lists, fenced code.
 - `content/diagram-demo.typ` — `read()` of a colocated asset spliced
-  through the raw-html resolution pass.
+  through the `raw-html` builtin.
 - `content/_draft.typ` — underscore-prefixed; must be skipped by the
   scanner (no `/draft/` route).
 - `static/style.css` — verbatim static-file copy.

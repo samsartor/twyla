@@ -161,8 +161,8 @@ explicit raster `format` and at least one of `width`/`height`.
 **Raw HTML & text:**
 
 ```typ
-#raw-html("<span class=\"x\">literal HTML</span>")  // spliced in verbatim
-#plain-text(some-content)                            // flatten content → string
+#raw-html("<span class=\"x\">literal HTML</span>")  // spliced in verbatim (bare; wrap in box(..) for inline prose)
+#plain-text(some-content)                            // flatten content → string (empty for raw-html)
 ```
 
 **`sys.inputs.base_url`** — the `--base-url` value (empty if unset).
