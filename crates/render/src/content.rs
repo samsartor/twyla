@@ -87,9 +87,8 @@ mod tests {
         );
 
         // Also verify literal closing script sequences aren't rejected or truncated.
-        let hostile = compile_main(
-            r#"#raw-html("<!-- ok --><script>const x = '</script>';</script>")"#,
-        );
+        let hostile =
+            compile_main(r#"#raw-html("<!-- ok --><script>const x = '</script>';</script>")"#);
         assert!(
             hostile.contains("<!-- ok --><script>const x = '</script>';</script>"),
             "raw closing script sequence not spliced verbatim:\n{hostile}",
@@ -165,7 +164,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let content_dir = dir.path().join("content");
         std::fs::create_dir(&content_dir).unwrap();
-        std::fs::write(content_dir.join("main.typ"), "#raw-html(bytes((0xff, 0xfe)))").unwrap();
+        std::fs::write(
+            content_dir.join("main.typ"),
+            "#raw-html(bytes((0xff, 0xfe)))",
+        )
+        .unwrap();
         let ctx = TwylaContext::new(dir.path(), None).unwrap();
         let err = render_site(&ctx)
             .err()
@@ -203,7 +206,10 @@ mod tests {
             "#link(<my-svg>)[jump]\n\n\
              #raw-html(\"<svg/>\") <my-svg>",
         );
-        assert!(html.contains("href=\"#my-svg\""), "missing link href:\n{html}");
+        assert!(
+            html.contains("href=\"#my-svg\""),
+            "missing link href:\n{html}"
+        );
         assert!(
             html.contains("<span id=\"my-svg\"><svg/></span>"),
             "labelled raw-html anchor missing:\n{html}",
@@ -232,9 +238,7 @@ mod tests {
     fn raw_html_unboxed_between_prose_segments_paragraphs() {
         let html = compile_main("Hello #raw-html(\"<hr>\") world");
         assert!(
-            html.contains("<p>Hello</p>")
-                && html.contains("<hr>")
-                && html.contains("<p>world</p>"),
+            html.contains("<p>Hello</p>") && html.contains("<hr>") && html.contains("<p>world</p>"),
             "unboxed raw-html did not segment paragraphs neutrally:\n{html}",
         );
     }
@@ -300,9 +304,8 @@ mod tests {
 
     #[test]
     fn legacy_script_sentinel_is_not_stripped() {
-        let html = compile_main(
-            r#"#html.elem("script", attrs: (type: "x-twyla-raw-html"), "kept")"#,
-        );
+        let html =
+            compile_main(r#"#html.elem("script", attrs: (type: "x-twyla-raw-html"), "kept")"#);
         assert!(
             html.contains(r#"<script type="x-twyla-raw-html">kept</script>"#),
             "legacy script sentinel should no longer be post-processed:\n{html}",

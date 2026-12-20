@@ -293,10 +293,7 @@ impl TwylaContext {
     /// source's folder stem ([`resolve_document_output`](Self::resolve_document_output))
     /// and the parent page's output dir (on the style chain) — but the
     /// `/`-vs-relative convention lives only here.
-    pub fn resolve_output(
-        anchor: Option<&str>,
-        raw: &str,
-    ) -> Result<Option<String>, String> {
+    pub fn resolve_output(anchor: Option<&str>, raw: &str) -> Result<Option<String>, String> {
         // Absolute paths discard the anchor; relative ones need one or defer.
         let segments: Vec<&str> = match raw.strip_prefix('/') {
             Some(abs) => abs.split('/').collect(),

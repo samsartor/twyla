@@ -131,11 +131,8 @@ pub fn build(
         AssetSource::Bytes(bytes) => {
             let syntax = to_grass_syntax(format.explicit().ok_or_else(|| {
                 eco_vec![
-                    SourceDiagnostic::error(
-                        span,
-                        "sass byte sources require an explicit `format`"
-                    )
-                    .with_hint("set `format: \"scss\"` or `format: \"sass\"`")
+                    SourceDiagnostic::error(span, "sass byte sources require an explicit `format`")
+                        .with_hint("set `format: \"scss\"` or `format: \"sass\"`")
                 ]
             })?);
             let src = std::str::from_utf8(bytes)
@@ -223,7 +220,10 @@ mod tests {
     #[test]
     fn compiles_scss_file_with_partial_and_records_deps() {
         let (ctx, _dir) = project(&[
-            ("styles/main.scss", "@use \"colors\";\nbody { a { color: colors.$fg; } }"),
+            (
+                "styles/main.scss",
+                "@use \"colors\";\nbody { a { color: colors.$fg; } }",
+            ),
             ("styles/_colors.scss", "$fg: #123456;"),
         ]);
         let rec = DepRecorder::new();
@@ -285,7 +285,9 @@ mod tests {
         let (ctx, _dir) = project(&[("_vars.scss", "$c: blue;")]);
         let rec = DepRecorder::new();
         let built = build(
-            &AssetSource::Bytes(Bytes::new(b"@use \"vars\";\np { color: vars.$c; }".to_vec())),
+            &AssetSource::Bytes(Bytes::new(
+                b"@use \"vars\";\np { color: vars.$c; }".to_vec(),
+            )),
             Format::Explicit(Syntax::Scss),
             true,
             &ctx,

@@ -7,19 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use comemo::Tracked;
+use twyla_watch::ledger::{self, Dep, DepRecorder};
 use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::FsRoot;
 use typst_kit::packages::{FsPackages, SystemPackages, UniversePackages};
-use typst_library::diag::{
-    FileError, FileResult, PackageError, PackageResult, SourceDiagnostic,
-};
+use typst_library::diag::{FileError, FileResult, PackageError, PackageResult, SourceDiagnostic};
 use typst_library::foundations::{Bytes, Datetime, Duration};
 use typst_library::text::{Font, FontBook};
 use typst_library::{Library, World};
 use typst_syntax::package::PackageSpec;
 use typst_syntax::{FileId, Source, VirtualRoot};
 use typst_utils::LazyHash;
-use twyla_watch::ledger::{self, Dep, DepRecorder};
 
 use crate::project::TwylaContext;
 

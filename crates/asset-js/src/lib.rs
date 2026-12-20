@@ -2339,7 +2339,10 @@ mod tests {
     #[test]
     fn build_group_shares_chunks_and_confines_to_root() {
         let (ctx, dir) = project(&[
-            ("scripts/shared.ts", "export const msg = \"hello-shared\";\n"),
+            (
+                "scripts/shared.ts",
+                "export const msg = \"hello-shared\";\n",
+            ),
             (
                 "scripts/a.ts",
                 "import { msg } from \"./shared\";\nconsole.log(\"a\", msg);\n",
@@ -2352,10 +2355,7 @@ mod tests {
         let rec = DepRecorder::new();
         let group = build_group(
             &ctx,
-            &[
-                ctx.root.join("scripts/a.ts"),
-                ctx.root.join("scripts/b.ts"),
-            ],
+            &[ctx.root.join("scripts/a.ts"), ctx.root.join("scripts/b.ts")],
             &default_options(),
             &rec,
         );

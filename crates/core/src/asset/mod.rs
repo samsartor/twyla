@@ -777,11 +777,7 @@ pub struct ResolvedImage {
 /// Resolve a raster-image spec to its URL *and* output dimensions, or request it
 /// on a miss. Like [`resolve_or_request`] but also surfaces `built.dimensions`
 /// so the native rule can emit `<img width height>`.
-pub fn resolve_image_or_request(
-    engine: &mut Engine,
-    spec: AssetSpec,
-    span: Span,
-) -> ResolvedImage {
+pub fn resolve_image_or_request(engine: &mut Engine, spec: AssetSpec, span: Span) -> ResolvedImage {
     match introspect_asset(engine, spec, span, vec![OutputReq::Auto]) {
         Some(asset) => ResolvedImage {
             url: Str::from(asset.url.as_str()),

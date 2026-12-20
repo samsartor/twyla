@@ -546,7 +546,11 @@ mod tests {
         assert_eq!(raw.stem.as_deref(), Some("dot"));
         let raw_bytes = raw.emit.read().unwrap();
         assert!(std::str::from_utf8(&raw_bytes).unwrap().contains("<svg"));
-        assert!(rec.take().iter().any(|d| d.path.ends_with("figures/dot.typ")));
+        assert!(
+            rec.take()
+                .iter()
+                .any(|d| d.path.ends_with("figures/dot.typ"))
+        );
 
         let rec = DepRecorder::new();
         let minified = build(

@@ -410,7 +410,11 @@ mod tests {
         assert!(warnings.is_empty());
         assert!(!ok.contains("hi"));
 
-        let bad = minify_str("<svg><open></svg>".to_string(), Span::detached(), &mut warnings);
+        let bad = minify_str(
+            "<svg><open></svg>".to_string(),
+            Span::detached(),
+            &mut warnings,
+        );
         assert_eq!(bad, "<svg><open></svg>");
         assert_eq!(warnings.len(), 1);
     }
