@@ -58,9 +58,8 @@ pub(crate) fn system_packages(ctx: &TwylaContext) -> SystemPackages {
 /// still alive — the dev server, which holds the error long after the world
 /// is dropped, can't render it lazily.
 ///
-/// Two renderings are kept: [`term`](Self::term) (what [`Display`] yields, so
-/// any caller that prints the error gets the rich block, colored when stderr
-/// is a tty) and [`html`](Self::html) (for the dev server's error page).
+/// [`std::fmt::Display`] prints the terminal diagnostic. [`Self::html`] returns
+/// the corresponding markup for the dev server's error page.
 #[derive(Debug)]
 pub struct RenderError {
     /// Terminal-ready block returned by [`Display`]. Colored when appropriate.
@@ -216,13 +215,8 @@ impl RenderWorld {
         self.progress = progress;
     }
 
-    /// Set up a world from a [`TwylaContext`]. The context's `root` is
-    /// the typst project root; the virtual main is initialized by
-    /// scanning `<root>/content/` through the context.
-    ///
-    /// Call [`refresh_main`](Self::refresh_main) after files are added
-    /// or removed under content/ to regenerate the main; the next
-    /// [`compile_bundle`](Self::compile_bundle) picks it up.
+    /// Load fonts and packages for a project. [`Self::render`] scans the
+    /// content directory when the build starts.
     pub fn new(ctx: &TwylaContext) -> Result<Self, RenderError> {
         let ctx = ctx.clone();
 

@@ -196,7 +196,7 @@ fn output_format_from_detected(format: ImageFormat) -> Option<OutputFormat> {
 
 /// Decode the source image, resize it per `fit`/`filter` (if any dimension is
 /// given), and re-encode it to `format` (or the source format) at `quality`.
-/// An SVG/PDF source is instead rasterized at the target size ([`rasterize`]).
+/// An SVG/PDF source is instead rasterized at the target size (`rasterize`).
 ///
 /// A file-backed source is read through the recorder (so it joins the asset's
 /// ledger deps for invalidation/watching) — like

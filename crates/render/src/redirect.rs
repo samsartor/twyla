@@ -1,16 +1,14 @@
-//! Page redirects: validating [`document(redirect: ..)`] targets and
+//! Page redirects: validating `document(redirect: ..)` targets and
 //! generating the `_redirects` file.
 //!
 //! A redirect target is validated and serialized once, on cast, into a
 //! [`Redirect`]. That one string is what `twyla serve` sends as `Location`,
-//! what `_redirects` carries, and what the HTML lints in [`crate::lint`]
+//! what `_redirects` carries, and what the HTML lints
 //! compare a page's tags against.
 //!
 //! Twyla never writes redirect markup into a page: the site's own templates
 //! do (the lints say exactly which tags), and the only file twyla generates
 //! is `_redirects` ([`REDIRECTS_PATH`]).
-//!
-//! [`document(redirect: ..)`]: crate::document::TwylaDocument::redirect
 
 use std::fs;
 use std::io;

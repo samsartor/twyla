@@ -2,7 +2,7 @@
 //!
 //! grass does *all* its file I/O — the entry file, every `@use`/`@import`
 //! partial, and every existence probe its import resolution makes — through
-//! [`RecordingFs`], which forwards to the resolver's
+//! `RecordingFs`, which forwards to the resolver's
 //! [`DepRecorder`]. So the asset's ledger deps hold every file the stylesheet
 //! pulled in *and* every candidate path it tried (`_partial.scss`,
 //! `partial.sass`, `partial/_index.scss`, …): editing a partial invalidates the

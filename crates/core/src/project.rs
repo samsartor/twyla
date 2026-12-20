@@ -15,9 +15,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::asset::Built;
 use crate::fs::{EntryKind, Stamp};
-
-use crate::asset::{self, Built};
 
 /// A file in the project's static directory and its bundle-relative destination.
 #[derive(Debug, Clone)]
@@ -33,10 +32,7 @@ pub struct TwylaContext {
     /// Project root, canonicalized at construction. Every derived path
     /// hangs off this.
     pub root: PathBuf,
-    /// Optional base URL for absolute-link rewriting (`cmd_check` uses
-    /// this; future typst-side injection will too). `None` means the
-    /// project hasn't declared one yet — callers that need it must
-    /// error rather than guess.
+    /// Optional base URL for absolute links, without trailing slashes.
     pub base_url: Option<String>,
     /// Expose the `twyla-reflect` reflection module to documents (the
     /// `--reflect` / `TWYLA_REFLECT` opt-in). Lets twyla's own reference site
@@ -350,7 +346,7 @@ impl TwylaContext {
     /// Bundle-relative directory processed assets are emitted into, e.g.
     /// `assets/main-<hash>.css`. Joined under the build output dir on disk and
     /// exposed at the matching root-relative URL ([`asset_url`](Self::asset_url)).
-    pub fn default_asset_output(&self, built: &asset::Built) -> String {
+    pub fn default_asset_output(&self, built: &Built) -> String {
         default_asset_output(built)
     }
 

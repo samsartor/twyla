@@ -5,6 +5,8 @@
 //! common layer:
 //!
 //! - [`project`] — project configuration, content discovery and output paths.
+//! - [`fs`] — filesystem observations, watch sets and changed paths.
+//! - [`ledger`] — recording and revalidating filesystem dependencies.
 //! - [`redirect`] — validated [`redirect::Redirect`] target and
 //!   [`redirect::RedirectStatus`] types.
 //! - [`emit`] — [`emit::Emit`] output payloads and atomic temp-file writing

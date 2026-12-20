@@ -26,8 +26,8 @@
 //!
 //! Mechanism: a path source compiles the real project file as `main`; an inline
 //! content value is already evaluated, so it skips eval and goes straight into
-//! typst's relayout loop ([`compile_content`]). Every build shares one stock
-//! library ([`stock_library`]), so comemo can reuse work across builds.
+//! typst's relayout loop (`compile_content`). Every build shares one stock
+//! library (`stock_library`), so comemo can reuse work across builds.
 //! `svg`/`png`/`pdf` compile to a [`PagedDocument`] and serialize via
 //! `typst_svg` / `typst_render` / `typst_pdf`; `html` compiles to an
 //! [`HtmlDocument`] like the rest of the site. Project files the sub-compile
@@ -254,7 +254,7 @@ pub fn build(
         }
         TypstInput::Content(content) => {
             // Already-evaluated content is laid out directly (see
-            // [`compile_content`]); the empty main is never evaluated, it just
+            // `compile_content`); the empty main is never evaluated, it just
             // gives the world a `main`. No file stem → hash-only output name.
             let id = FileId::new(RootedPath::new(
                 VirtualRoot::Project,
@@ -395,7 +395,7 @@ fn serialize(
 /// lets comemo reuse work across sub-compiles — figures sharing a package,
 /// styles, or subcontent — and across the dev server's rebuilds. Inline
 /// content is therefore never injected into the library's scope (which would
-/// make every build's library distinct); see [`compile_content`].
+/// make every build's library distinct); see `compile_content`.
 fn stock_library() -> Arc<LazyHash<Library>> {
     static STOCK: LazyLock<Arc<LazyHash<Library>>> = LazyLock::new(|| {
         Arc::new(LazyHash::new(

@@ -613,7 +613,7 @@ pub enum Revalidation {
 ///   re-hash by streaming: same digest → valid with a fresh stamp (so a
 ///   `touch` doesn't redo an image pipeline); different → changed. A read
 ///   that *failed* is valid while its pre-access stamp still matches (see
-///   [`failed_read`]): the same state fails the same way — unless the error
+///   `failed_read`): the same state fails the same way — unless the error
 ///   was [transient](is_transient), which is always retried.
 /// - **Probe**: valid while the path is still missing / a file / a directory.
 /// - **Dir**: valid while the listing is the same.

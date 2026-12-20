@@ -65,7 +65,7 @@ use twyla_core::ledger::{self, Dep, Revalidation};
 use crate::asset::{AssetSpec, Built, Companion, CompanionKind};
 use crate::render::Emit;
 
-/// The version of the entry format. Bump it on any change to [`Entry`] or to
+/// The version of the entry format. Bump it on any change to `Entry` or to
 /// how specs serialize ([`SpecKey`]); entries of another version are
 /// ignored and overwritten.
 pub const FORMAT_VERSION: u32 = 1;
@@ -124,7 +124,7 @@ pub struct Loaded {
     pub deps: Vec<Dep>,
     /// The build's warnings, as plain text.
     pub warnings: Vec<String>,
-    /// Files re-hashed by revalidation (for [`ResolverStats`](crate::resolver::ResolverStats)).
+    /// Files re-hashed by revalidation (for resolver statistics).
     pub content_reads: usize,
 }
 
@@ -273,7 +273,7 @@ impl Cache {
     ///
     /// An object is referenced by an entry (any version that parses), by a
     /// live run's `live.json` or entries, or by `live`. An unreferenced one
-    /// is still kept until it's [`GRACE`] old, since another process may
+    /// is still kept until it's `GRACE` old, since another process may
     /// have filed it (or reused it) and not recorded it yet. Best effort
     /// throughout: an error skips a file, never fails the compile.
     pub fn collect(&self, live: &HashSet<[u8; 32]>) {
@@ -450,7 +450,7 @@ impl Cache {
     }
 }
 
-/// Restart `path`'s [`GRACE`] period. Best effort.
+/// Restart `path`'s `GRACE` period. Best effort.
 fn touch(path: &Path) {
     let _ = fs::File::open(path).and_then(|file| file.set_modified(SystemTime::now()));
 }

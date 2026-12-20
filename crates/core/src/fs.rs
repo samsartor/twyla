@@ -253,7 +253,7 @@ impl WatchSet {
 
     /// Merge one of several observations of `path` made during one compile
     /// (a file both typst and an asset read, or a sass probe followed by the
-    /// read). Compatible observations merge (see [`merge`]); disagreeing ones
+    /// read). Compatible observations merge (see `merge`); disagreeing ones
     /// mean the path changed mid-compile, so neither can be trusted and the
     /// result is [`Stamp::Unknown`] (one recheck). `racy_hash` is the content
     /// hash for a racy read (see [`WatchSet::racy`]).

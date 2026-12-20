@@ -6,7 +6,7 @@
 //! - Every processed (`asset.*`) asset under `assets/`.
 //! - Every `static/` file, verbatim.
 //!
-//! All three come from one [`Outputs`](crate::render::Outputs) map — the same
+//! All three come from one [`Outputs`] map — the same
 //! object the twyla manifest enumerates and the dev server serves from — so
 //! the build can't disagree with them about what ships.
 //!

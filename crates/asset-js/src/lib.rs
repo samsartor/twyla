@@ -5,9 +5,9 @@
 //! other twyla asset:
 //!
 //! - **No JS ever runs.** No node, no JS config files, no JS plugins; the
-//!   only plugin is [`TwylaPlugin`] (Rust). Everything rolldown would read
+//!   only plugin is `TwylaPlugin` (Rust). Everything rolldown would read
 //!   from a config file is an `asset.js` field.
-//! - **Every file access goes through [`SandboxFs`]**, which confines reads
+//! - **Every file access goes through `SandboxFs`**, which confines reads
 //!   to the project root (anything else is `NotFound`, which the resolver
 //!   treats as "keep looking"), refuses every write, and records each read,
 //!   probe and directory listing in the dep ledger (`twyla_core::ledger`) — so
@@ -20,7 +20,7 @@
 //!   finds the entry's tsconfig through the sandbox and hands the merged
 //!   options over instead — see [`build_group`]), and asset emission
 //!   (`new URL(.., import.meta.url)` / asset module types, read with
-//!   `tokio::fs`), which [`TwylaPlugin`] refuses along with every other
+//!   `tokio::fs`), which `TwylaPlugin` refuses along with every other
 //!   non-JS import.
 //!
 //! **Naming.** rolldown picks the file names (`[name]-[hash].js`) and writes

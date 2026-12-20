@@ -35,9 +35,9 @@ pub struct Rebuild {
     /// - every path the [`ContentScan`] observed (each directory under
     ///   `content/` and `static/` by its listing, the roots even when missing),
     ///   so creating or deleting a page or static file anywhere is noticed;
-    /// - every file typst loaded ([`RenderWorld::take_loads`]), stamped at
+    /// - every file Typst loaded, stamped at
     ///   load time — failed loads too, so a missing import is polled;
-    /// - every ledger dep of the asset pass ([`Resolver::asset_deps`]):
+    /// - every filesystem dependency recorded while building assets:
     ///   reads, existence probes (a missing sass import candidate is polled
     ///   as missing) and directory listings, of built *and failed* assets,
     ///   stamped at access time;
@@ -90,9 +90,8 @@ impl RenderSession {
         self.render_after(&ChangedPaths::default())
     }
 
-    /// [`render`](Self::render) after the watcher reported `changed`: those
-    /// files are read from disk again rather than trusted by their stamps
-    /// (see [`RenderWorld::forget_reads`]).
+    /// Recompile after a change notification. Always reread the named files,
+    /// even when their timestamps and sizes still match the previous build.
     pub fn render_after(&mut self, changed: &ChangedPaths) -> Rebuild {
         self.world.forget_reads(changed);
         self.world.files.reset();
