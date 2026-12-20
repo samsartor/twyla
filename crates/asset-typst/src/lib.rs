@@ -24,23 +24,22 @@
 //! so `#import`s, `@preview` packages, real diagnostics, and hot-reload all
 //! work.
 //!
-//! Mechanism (see `crate::examples::SnippetWorld`, the precedent): a path source
-//! compiles the real project file as `main`; an inline content value is
-//! already evaluated, so it skips eval and goes straight into typst's relayout
-//! loop ([`compile_content`]). Every build shares one stock library
-//! ([`stock_library`]), so comemo can reuse work across builds. `svg`/`png`/`pdf`
-//! compile to a [`PagedDocument`] and serialize via `typst_svg` / `typst_render`
-//! / `typst_pdf`; `html` compiles to an [`HtmlDocument`] like the rest of the
-//! site. Project files the sub-compile loads (the document, its imports,
-//! images it embeds) are read *by the sub-world itself*, through the
-//! resolver's [`DepRecorder`] — not through the live world's `FileStore` — so
-//! each lands in the asset's ledger deps with the stamp and hash of exactly
-//! the bytes the compile used (the typst-native analogue of sass's
-//! `RecordingFs`), and nothing stays resident once the build is done. Editing
-//! the document or any of its imports re-triggers a rebuild. Package files are
-//! read the same way, after a recorded package lookup
-//! ([`locate_package`]), so installing a missing `@local` package (or editing
-//! one) invalidates the asset too.
+//! Mechanism: a path source compiles the real project file as `main`; an inline
+//! content value is already evaluated, so it skips eval and goes straight into
+//! typst's relayout loop ([`compile_content`]). Every build shares one stock
+//! library ([`stock_library`]), so comemo can reuse work across builds.
+//! `svg`/`png`/`pdf` compile to a [`PagedDocument`] and serialize via
+//! `typst_svg` / `typst_render` / `typst_pdf`; `html` compiles to an
+//! [`HtmlDocument`] like the rest of the site. Project files the sub-compile
+//! loads (the document, its imports, images it embeds) are read *by the
+//! sub-world itself*, through the resolver's [`DepRecorder`] — not through the
+//! live world's `FileStore` — so each lands in the asset's ledger deps with the
+//! stamp and hash of exactly the bytes the compile used (the typst-native
+//! analogue of sass's `RecordingFs`), and nothing stays resident once the build
+//! is done. Editing the document or any of its imports re-triggers a rebuild.
+//! Package files are read the same way, after a recorded package lookup, so
+//! installing a missing `@local` package (or editing one) invalidates the asset
+//! too.
 //!
 //! The sub-compile's warnings are kept with the cached entry, and the sources
 //! its diagnostics point into are captured from the build and kept alongside
@@ -50,32 +49,31 @@
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
-use super::{AssetSpec, Built, OutputReq, emit_or_request, sha256};
-use crate::ledger::DepRecorder;
-use crate::project::TwylaContext;
-use crate::render::Emit;
 use comemo::{Track, Tracked};
 use ecow::{EcoString, eco_format, eco_vec};
-use twyla_core::asset_methods;
 pub use twyla_core::asset::typst_doc::{Format, TypstInput, TypstSource};
+use twyla_core::asset::{ASSET_PENDING, AssetSpec, Built, OutputReq, emit_or_request, sha256};
+use twyla_core::asset_methods;
+use twyla_core::emit::Emit;
 use twyla_core::packages::RecordingWorld;
-use typst::diag::{HintedStrResult, SourceDiagnostic, SourceResult, Warned};
-use typst::foundations::{
-    Bytes, Content, Output, Packed, ShowFn, StyleChain, Target, TargetElem, elem, func, scope,
-};
-use typst::layout::Abs;
-use typst::loading::Encoding;
-use typst::syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
-use typst::utils::LazyHash;
+use twyla_core::project::TwylaContext;
+use twyla_watch::ledger::DepRecorder;
 use typst::{Library, LibraryExt, World};
 use typst_html::HtmlDocument;
 use typst_kit::packages::SystemPackages;
 use typst_layout::PagedDocument;
 use typst_library::Feature;
+use typst_library::diag::{HintedStrResult, SourceDiagnostic, SourceResult, Warned};
 use typst_library::engine::{Engine, Route, Sink, Traced};
+use typst_library::foundations::{
+    Bytes, Content, Output, Packed, ShowFn, StyleChain, Target, TargetElem, elem, func, scope,
+};
 use typst_library::introspection::{EmptyIntrospector, Introspector, MAX_ITERS, analyze};
+use typst_library::layout::Abs;
+use typst_library::loading::Encoding;
 use typst_pdf::PdfOptions;
-use typst_utils::Protected;
+use typst_syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
+use typst_utils::{LazyHash, Protected};
 
 /// Compile a typst document (content or a project `.typ` file) to a
 /// fingerprinted asset.
@@ -175,7 +173,7 @@ pub const SHOW_RULE: ShowFn<TypstAsset> = |elem, engine, styles| {
 /// diagnostics (warnings, or the returned errors) point into are pushed to
 /// `diag_sources`, for rendering them later without the live world.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build(
+pub fn build(
     world: Tracked<dyn World + '_>,
     input: &TypstInput,
     format: Format,
@@ -241,8 +239,8 @@ pub(crate) fn build(
     // A pending placeholder must never ship: the subcompile can't resolve
     // it, so it's an error (in any text format it could appear in).
     if bytes
-        .windows(super::ASSET_PENDING.len())
-        .any(|window| window == super::ASSET_PENDING.as_bytes())
+        .windows(ASSET_PENDING.len())
+        .any(|window| window == ASSET_PENDING.as_bytes())
     {
         return Err(eco_vec![
             SourceDiagnostic::error(
@@ -307,7 +305,7 @@ fn serialize(
                     };
                     let svg = typst_svg::svg_merged(&doc, &options, Abs::zero());
                     if minify {
-                        super::svg::minify_str(svg, span, warnings).into_bytes()
+                        twyla_asset_svg::minify_str(svg, span, warnings).into_bytes()
                     } else {
                         svg.into_bytes()
                     }
@@ -450,4 +448,149 @@ fn err_at(span: Span, msg: impl std::fmt::Display) -> ecow::EcoVec<SourceDiagnos
         span,
         EcoString::from(msg.to_string())
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use typst_library::diag::{FileError, FileResult};
+    use typst_library::foundations::Datetime;
+    use typst_library::text::{Font, FontBook, TextElem};
+
+    struct DummyWorld {
+        library: LazyHash<Library>,
+        book: LazyHash<FontBook>,
+        main: FileId,
+    }
+
+    impl DummyWorld {
+        fn new() -> Self {
+            Self {
+                library: LazyHash::new(Library::default()),
+                book: LazyHash::new(FontBook::new()),
+                main: FileId::new(RootedPath::new(
+                    VirtualRoot::Project,
+                    VirtualPath::new("dummy.typ").unwrap(),
+                )),
+            }
+        }
+    }
+
+    impl World for DummyWorld {
+        fn library(&self) -> &LazyHash<Library> {
+            &self.library
+        }
+        fn book(&self) -> &LazyHash<FontBook> {
+            &self.book
+        }
+        fn main(&self) -> FileId {
+            self.main
+        }
+        fn source(&self, id: FileId) -> FileResult<Source> {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+        fn file(&self, id: FileId) -> FileResult<Bytes> {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+        fn font(&self, _index: usize) -> Option<Font> {
+            None
+        }
+        fn today(&self, _offset: Option<typst_library::foundations::Duration>) -> Option<Datetime> {
+            None
+        }
+    }
+
+    fn project(files: &[(&str, &str)]) -> (TwylaContext, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        for (rel, contents) in files {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let ctx = TwylaContext::new(dir.path(), None).unwrap();
+        (ctx, dir)
+    }
+
+    #[test]
+    fn compiles_file_to_svg_and_minifies_via_asset_svg() {
+        let (ctx, _dir) = project(&[(
+            "figures/dot.typ",
+            "#set page(width: auto, height: auto, margin: 0pt)\n#circle(radius: 10pt, fill: blue)\n",
+        )]);
+        let world = DummyWorld::new();
+        let packages = twyla_core::packages::system_packages(&ctx);
+        let id = FileId::new(RootedPath::new(
+            VirtualRoot::Project,
+            VirtualPath::new("figures/dot.typ").unwrap(),
+        ));
+
+        let rec = DepRecorder::new();
+        let mut warnings = Vec::new();
+        let mut sources = Vec::new();
+        let raw = build(
+            (&world as &dyn World).track(),
+            &TypstInput::File(id),
+            Format::Svg,
+            0,
+            false,
+            &ctx,
+            &packages,
+            Span::detached(),
+            &rec,
+            &mut warnings,
+            &mut sources,
+        )
+        .unwrap();
+        assert_eq!(raw.ext.as_deref(), Some("svg"));
+        assert_eq!(raw.stem.as_deref(), Some("dot"));
+        let raw_bytes = raw.emit.read().unwrap();
+        assert!(std::str::from_utf8(&raw_bytes).unwrap().contains("<svg"));
+        assert!(rec.take().iter().any(|d| d.path.ends_with("figures/dot.typ")));
+
+        let rec = DepRecorder::new();
+        let minified = build(
+            (&world as &dyn World).track(),
+            &TypstInput::File(id),
+            Format::Svg,
+            0,
+            true,
+            &ctx,
+            &packages,
+            Span::detached(),
+            &rec,
+            &mut warnings,
+            &mut sources,
+        )
+        .unwrap();
+        let min_bytes = minified.emit.read().unwrap();
+        assert!(min_bytes.len() < raw_bytes.len());
+    }
+
+    #[test]
+    fn rejects_leaked_asset_pending_placeholder() {
+        let (ctx, _dir) = project(&[]);
+        let world = DummyWorld::new();
+        let packages = twyla_core::packages::system_packages(&ctx);
+        let rec = DepRecorder::new();
+        let mut warnings = Vec::new();
+        let mut sources = Vec::new();
+        let content: Content = TextElem::packed(ASSET_PENDING);
+
+        let err = build(
+            (&world as &dyn World).track(),
+            &TypstInput::Content(content),
+            Format::Html,
+            0,
+            false,
+            &ctx,
+            &packages,
+            Span::detached(),
+            &rec,
+            &mut warnings,
+            &mut sources,
+        )
+        .unwrap_err();
+        assert!(err[0].message.contains("could not be resolved"));
+    }
 }

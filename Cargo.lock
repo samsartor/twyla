@@ -5483,6 +5483,7 @@ dependencies = [
  "twyla-asset-image",
  "twyla-asset-sass",
  "twyla-asset-svg",
+ "twyla-asset-typst",
  "twyla-core",
  "twyla-html",
  "twyla-watch",
@@ -5491,11 +5492,7 @@ dependencies = [
  "typst-eval",
  "typst-html",
  "typst-kit",
- "typst-layout",
  "typst-library",
- "typst-pdf",
- "typst-render",
- "typst-svg",
  "typst-timing",
  "typst-utils",
  "unscanny",
@@ -5548,6 +5545,28 @@ dependencies = [
  "twyla-core",
  "twyla-watch",
  "typst-library",
+ "typst-syntax",
+ "typst-utils",
+]
+
+[[package]]
+name = "twyla-asset-typst"
+version = "0.1.0"
+dependencies = [
+ "comemo",
+ "ecow",
+ "tempfile",
+ "twyla-asset-svg",
+ "twyla-core",
+ "twyla-watch",
+ "typst",
+ "typst-html",
+ "typst-kit",
+ "typst-layout",
+ "typst-library",
+ "typst-pdf",
+ "typst-render",
+ "typst-svg",
  "typst-syntax",
  "typst-utils",
 ]

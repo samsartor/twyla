@@ -13,6 +13,7 @@ twyla-watch = { path = "crates/watch" }
 twyla-asset-sass = { path = "crates/asset-sass" }
 twyla-asset-svg = { path = "crates/asset-svg" }
 twyla-asset-image = { path = "crates/asset-image" }
+twyla-asset-typst = { path = "crates/asset-typst" }
 clap = { version = "4", features = ["derive", "env"] }
 
 # Typst 0.15.1 plus Twyla's custom introspection hooks, PDF loader export, and
@@ -147,6 +148,7 @@ twyla-watch.workspace = true
 twyla-asset-sass.workspace = true
 twyla-asset-svg.workspace = true
 twyla-asset-image.workspace = true
+twyla-asset-typst.workspace = true
 clap.workspace = true
 typst.workspace = true
 typst-bundle.workspace = true
@@ -154,10 +156,6 @@ typst-eval.workspace = true
 typst-html.workspace = true
 typst-kit = { workspace = true, features = ["scan-fonts", "embedded-fonts", "system-packages", "system-downloader", "emit-diagnostics", "timer"] }
 typst-library.workspace = true
-typst-layout.workspace = true
-typst-svg.workspace = true
-typst-pdf.workspace = true
-typst-render.workspace = true
 typst-utils.workspace = true
 typst-timing.workspace = true
 comemo.workspace = true

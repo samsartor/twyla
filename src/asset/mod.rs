@@ -8,11 +8,11 @@
 //! here pending extraction into dedicated processor crates.
 
 pub(crate) mod js;
-pub(crate) mod typst_doc;
 
 pub(crate) use twyla_asset_image as image;
 pub(crate) use twyla_asset_sass as sass;
 pub(crate) use twyla_asset_svg as svg;
+pub(crate) use twyla_asset_typst as typst_doc;
 pub(crate) use twyla_core::asset::{file, raw};
 
 pub use twyla_core::asset::{
