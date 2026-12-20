@@ -1,29 +1,33 @@
-//! Site rendering, Typst compilation, asset resolution, and caching for twyla.
+//! Render Typst projects into a set of site outputs.
 //!
-//! Owns site [`output::Output`] items, the
-//! [`asset::AssetSpec`] wrapping enum over concrete per-processor specs, the
-//! Typst world and bundle fixed-point compiler, the concrete asset resolver
-//! and on-disk object store, native Typst builtins (`document`, `asset`,
-//! `raw-html`, reflection, examples), HTML rules, lints, redirects, and
-//! terminal progress reporting.
+//! Use [`render_site`] for a single build. For incremental builds, keep a
+//! [`RenderSession`] and pass filesystem changes to [`RenderSession::render_after`].
+//! Each [`Rebuild`] includes the paths to watch, even when compilation fails.
 
 pub mod asset;
 pub mod cache;
-pub mod compile;
-pub mod content;
-pub mod document;
-pub mod examples;
-pub mod lint;
 pub mod output;
 pub mod progress;
-
 pub mod redirect;
-pub mod reflect;
-pub mod render;
-pub mod resolver;
-pub mod rules;
-
-pub use output::{Output, OutputDoc, Outputs};
-
 pub mod session;
+
+mod compile;
+mod content;
+mod document;
+mod examples;
+mod lint;
+mod reflect;
+mod render;
+mod resolver;
+mod rules;
+
+pub use document::{DeclSpan, ResolvedDocument};
+pub use output::{Output, OutputDoc, Outputs};
+pub use render::{RenderError, RenderErrorKind, RenderWorld, render_site};
 pub use session::{Rebuild, RenderSession};
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    pub use crate::lint::{Page, lint_page};
+}

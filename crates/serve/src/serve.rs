@@ -52,13 +52,14 @@ use std::time::{Duration, Instant};
 
 use indicatif::MultiProgress;
 use owo_colors::{AnsiColors, OwoColorize, Stream, Style};
+use twyla_core::emit::Emit;
 use twyla_core::fs::{ChangedPaths, WatchSet};
 use twyla_core::project::TwylaContext;
 use twyla_render::progress;
-use twyla_render::render::{Emit, Output, Outputs, RenderError};
+use twyla_render::{Output, Outputs, RenderError};
 use twyla_watch::Watcher;
 
-use twyla_render::session::{Rebuild, RenderSession};
+use twyla_render::{Rebuild, RenderSession};
 
 /// All of serve's own logging goes to stderr; color follows that stream's tty.
 const OUT: Stream = Stream::Stderr;
@@ -975,7 +976,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use twyla_render::session::RenderSession;
+    use twyla_render::RenderSession;
 
     /// A connected socket pair; the first is the server side.
     fn socket_pair() -> (TcpStream, TcpStream) {
@@ -1092,7 +1093,7 @@ mod tests {
     fn redirect_site_state() -> ServeState {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test_site_redirects");
         let ctx = TwylaContext::new(root, None).unwrap();
-        let outputs = twyla_render::render::render_site(&ctx);
+        let outputs = twyla_render::render_site(&ctx);
         ServeState {
             ctx,
             term: MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::hidden()),
@@ -1190,7 +1191,7 @@ mod tests {
         let state = redirect_site_state();
         let before = state.last_output.lock().unwrap();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test_site_redirects");
-        let mut after = twyla_render::render::render_site(&TwylaContext::new(root, None).unwrap());
+        let mut after = twyla_render::render_site(&TwylaContext::new(root, None).unwrap());
         assert_eq!(Published::of(&before), Published::of(&after));
         {
             let site = after.as_mut().unwrap();

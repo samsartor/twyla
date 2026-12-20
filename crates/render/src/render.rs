@@ -111,7 +111,7 @@ pub fn render_site(ctx: &TwylaContext) -> Result<Outputs, RenderError> {
 
 /// A render failure with no source span (setup/layout/bundle problems). The
 /// message is shown verbatim — there's no snippet to draw.
-pub fn plain_err(msg: impl Into<String>, kind: RenderErrorKind) -> RenderError {
+pub(crate) fn plain_err(msg: impl Into<String>, kind: RenderErrorKind) -> RenderError {
     let msg = msg.into();
     let html = to_html(&msg);
     RenderError {
@@ -195,14 +195,14 @@ fn emit_warnings(world: &dyn DiagnosticWorld, warnings: &[SourceDiagnostic]) {
 /// comemo cache survives between compiles. For one-shot
 /// CLI commands, we just build one, compile, drop.
 pub struct RenderWorld {
-    pub ctx: TwylaContext,
-    pub main_id: FileId,
-    pub library: LazyHash<Library>,
-    pub fonts: FontStore,
-    pub files: FileStore<TwylaLoader>,
+    pub(crate) ctx: TwylaContext,
+    pub(crate) main_id: FileId,
+    pub(crate) library: LazyHash<Library>,
+    pub(crate) fonts: FontStore,
+    pub(crate) files: FileStore<TwylaLoader>,
     /// Where to draw a progress line during compiles: hidden by default; the
     /// CLI sets [`progress::stderr`].
-    pub progress: MultiProgress,
+    pub(crate) progress: MultiProgress,
 }
 
 impl RenderWorld {
@@ -274,7 +274,7 @@ impl RenderWorld {
     /// ones comemo answers from cache, which it re-validates by asking for
     /// the file again — is loaded once more, so calling this after a compile
     /// yields exactly that compile's typst dependencies.
-    pub fn take_loads(&self) -> Vec<Dep> {
+    pub(crate) fn take_loads(&self) -> Vec<Dep> {
         std::mem::take(&mut *self.files.loader().observed.lock().unwrap())
     }
 
@@ -283,7 +283,7 @@ impl RenderWorld {
     /// again even if their [`Stamp`] didn't change: where a stamp is only
     /// mtime + length (no ctime/inode off unix), a same-length rewrite that
     /// keeps the mtime would otherwise be served from the cache.
-    pub fn forget_reads(&self, changed: &ChangedPaths) {
+    pub(crate) fn forget_reads(&self, changed: &ChangedPaths) {
         let mut unchanged = self.files.loader().unchanged.lock().unwrap();
         if changed.unknown {
             unchanged.clear();
@@ -297,9 +297,8 @@ impl RenderWorld {
 
     /// Swap the cached bytes of an earlier read of `path`, leaving its stamp:
     /// what a stamp-preserving edit looks like to [`TwylaLoader::reuse`].
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn tamper_cached_read(&self, path: &Path, bytes: &[u8]) {
+    #[cfg(test)]
+    pub(crate) fn tamper_cached_read(&self, path: &Path, bytes: &[u8]) {
         let mut unchanged = self.files.loader().unchanged.lock().unwrap();
         let entry = unchanged.get_mut(path).expect("path was read and cached");
         entry.1 = Bytes::new(bytes.to_vec());
@@ -312,7 +311,7 @@ impl RenderWorld {
     /// store persists. Passing it in keeps these methods `&self` — a field
     /// would force interior mutability, since `self` is also handed to typst as
     /// `&dyn World` for the duration of the compile.
-    pub fn compile_bundle(&self, resolver: &mut Resolver) -> Result<Outputs, RenderError> {
+    pub(crate) fn compile_bundle(&self, resolver: &mut Resolver) -> Result<Outputs, RenderError> {
         self.compile_bundle_with(&self.ctx.scan_content(), resolver)
     }
 
@@ -321,7 +320,7 @@ impl RenderWorld {
     /// for this compile and for its watch set, so a page created mid-compile
     /// can't be missing from the bundle yet present in what's watched (or vice
     /// versa).
-    pub fn compile_bundle_with(
+    pub(crate) fn compile_bundle_with(
         &self,
         scan: &ContentScan,
         resolver: &mut Resolver,
@@ -599,7 +598,7 @@ fn duplication_error(err: iddqd::errors::DuplicateItem<Output, &Output>) -> (Ren
 /// reference site can introspect its builtins; `test_examples`
 /// (`--test-examples`) splices in `twyla-examples` so a docs page can compile +
 /// highlight its ` ```example ` blocks. Both are off for normal site builds.
-pub fn install_stdlib(library: &mut Library, reflect: bool, test_examples: bool) {
+pub(crate) fn install_stdlib(library: &mut Library, reflect: bool, test_examples: bool) {
     crate::rules::install(&mut library.rules);
     let global = library.global.scope_mut();
     install_sys(global);
@@ -672,7 +671,7 @@ fn load_fonts() -> FontStore {
 /// FileLoader for [`FileStore`]: serves project files from the on-disk
 /// project root and package files from the package dirs, recording every
 /// load into the ledger as it happens.
-pub struct TwylaLoader {
+pub(crate) struct TwylaLoader {
     root: PathBuf,
     /// Every load since the last [`RenderWorld::take_loads`], stamped (and
     /// hashed — the file is in memory anyway) at load time, including failed

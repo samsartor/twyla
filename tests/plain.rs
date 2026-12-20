@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use twyla::project::TwylaContext;
+use twyla::TwylaContext;
 use twyla::render::{Outputs, render_site};
 
 fn render_plain() -> Outputs {

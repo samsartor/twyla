@@ -11,7 +11,7 @@ use std::io;
 use std::path::Path;
 
 use twyla_core::project::TwylaContext;
-use twyla_render::render::Outputs;
+use twyla_render::Outputs;
 
 /// Twyla's own manifest — built without touching `public/`: every output key
 /// the compile produced (pages, assets, static files). Since `build` writes
@@ -57,7 +57,7 @@ fn collect_files(base: &Path, dir: &Path, out: &mut HashSet<String>) -> io::Resu
 mod tests {
     use super::*;
     use iddqd::IdHashMap;
-    use twyla_render::render::{Output, OutputDoc, Outputs};
+    use twyla_render::{Output, OutputDoc, Outputs};
 
     #[test]
     fn twyla_manifest_collects_doc_and_static_keys() {

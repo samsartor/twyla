@@ -17,10 +17,10 @@
 
 use std::path::{Path, PathBuf};
 
+use twyla::TwylaContext;
 use twyla::build::{Build, BuildSummary, run as build_run};
-use twyla::diff::{Matcher, RelaxConfig, RelaxationRule, diff};
+use twyla::html::diff::{Matcher, RelaxConfig, RelaxationRule, diff};
 use twyla::html::parse_html;
-use twyla::project::TwylaContext;
 use twyla::render::{Outputs, render_site};
 
 const BASE_URL: &str = "https://example.com";
@@ -558,8 +558,8 @@ fn context_generated_documents_are_discovered_and_routed() {
 /// without the redundant explicit-field metadata the old site needed.
 #[test]
 fn spike_harvest_reads_per_doc_extra() {
-    use twyla::document::ResolvedDocument;
     use twyla::render::RenderWorld;
+    use twyla::render::ResolvedDocument;
 
     let ctx = ctx();
     let world = RenderWorld::new(&ctx).expect("world");

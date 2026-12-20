@@ -225,7 +225,7 @@ cast! {
 
 /// A spec plus the call site that requested it, and its future output policy.
 #[derive(Clone, PartialEq, Hash, Debug)]
-pub struct AssetReq {
+pub(crate) struct AssetReq {
     pub spec: AssetSpec,
     /// Carried so a failed build (missing file, sass error) can blame a real
     /// source location instead of `<detached>`.
@@ -235,9 +235,9 @@ pub struct AssetReq {
 }
 
 #[derive(Clone, PartialEq, Hash, Debug)]
-pub struct AssetReqIntrospect(pub AssetReq);
+pub(crate) struct AssetReqIntrospect(pub AssetReq);
 
-pub fn hash_spec(spec: &AssetSpec) -> u128 {
+pub(crate) fn hash_spec(spec: &AssetSpec) -> u128 {
     hash128(&("__twyla_asset__", &spec))
 }
 
@@ -277,7 +277,7 @@ impl Introspect for AssetReqIntrospect {
 /// `outputs` records how the caller intends to use the asset (a URL vs raw
 /// bytes) — carried for emission policy and per-request output paths. `span`
 /// blames a real source location when a build fails (missing file, sass error).
-pub fn introspect_asset(
+pub(crate) fn introspect_asset(
     engine: &mut Engine,
     spec: AssetSpec,
     span: Span,
@@ -292,7 +292,7 @@ pub fn introspect_asset(
 
 /// Resolve a spec's URL, or request it (returns [`ASSET_PENDING`] on a miss).
 /// Shared by the asset elements' `.url()` and the native image rule.
-pub fn resolve_or_request(
+pub(crate) fn resolve_or_request(
     engine: &mut Engine,
     spec: AssetSpec,
     span: Span,
@@ -306,7 +306,7 @@ pub fn resolve_or_request(
 
 /// A resolved image: its URL plus the output's intrinsic pixel dimensions (when
 /// known). Returned by [`resolve_image_or_request`] for the native image rule.
-pub struct ResolvedImage {
+pub(crate) struct ResolvedImage {
     pub url: Str,
     pub dimensions: Option<(u32, u32)>,
 }
@@ -314,7 +314,11 @@ pub struct ResolvedImage {
 /// Resolve a raster-image spec to its URL *and* output dimensions, or request it
 /// on a miss. Like [`resolve_or_request`] but also surfaces `built.dimensions`
 /// so the native rule can emit `<img width height>`.
-pub fn resolve_image_or_request(engine: &mut Engine, spec: AssetSpec, span: Span) -> ResolvedImage {
+pub(crate) fn resolve_image_or_request(
+    engine: &mut Engine,
+    spec: AssetSpec,
+    span: Span,
+) -> ResolvedImage {
     match introspect_asset(engine, spec, span, vec![OutputReq::Auto]) {
         Some(asset) => ResolvedImage {
             url: Str::from(asset.url.as_str()),
@@ -328,7 +332,7 @@ pub fn resolve_image_or_request(engine: &mut Engine, spec: AssetSpec, span: Span
 }
 
 /// Request emission of a bare asset element and render nothing.
-pub fn emit_or_request(
+pub(crate) fn emit_or_request(
     engine: &mut Engine,
     spec: HintedStrResult<AssetSpec>,
     span: Span,
@@ -353,7 +357,7 @@ fn hinted_error(span: Span, err: HintedString) -> EcoVec<SourceDiagnostic> {
 /// `encoding` selects `str` (UTF-8) vs raw `bytes`, mirroring the native `read`.
 /// The bytes come from `built.emit`, so a path-backed asset is read from disk
 /// here rather than held in RAM.
-pub fn read_or_request(
+pub(crate) fn read_or_request(
     engine: &mut Engine,
     spec: AssetSpec,
     span: Span,
@@ -492,7 +496,7 @@ impl ResolvedAsset {
 
 /// Build the `asset` module (`asset.file`, `asset.sass`, …) for the global
 /// scope. Each name binds an *element* so `#set asset.sass(..)` works.
-pub fn module() -> Module {
+pub(crate) fn module() -> Module {
     let mut scope = Scope::new();
     scope.define_elem::<file::FileAsset>();
     scope.define_elem::<sass::SassAsset>();
@@ -506,7 +510,7 @@ pub fn module() -> Module {
 
 /// Bind the `asset` module into a global scope. Called from
 /// [`crate::render::install_stdlib`].
-pub fn install(global: &mut Scope) {
+pub(crate) fn install(global: &mut Scope) {
     global.bind("asset".into(), Binding::detached(Value::Module(module())));
 }
 

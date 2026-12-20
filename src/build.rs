@@ -10,7 +10,7 @@
 //! object the twyla manifest enumerates and the dev server serves from — so
 //! the build can't disagree with them about what ships.
 //!
-//! Processed assets are hard-linked from the [object store](crate::cache)
+//! Processed assets are hard-linked from the [object store](crate::render::cache)
 //! when the output dir shares its filesystem, so they're read-only (they're
 //! copied on another filesystem, and on Windows). Every output replaces its
 //! file by renaming a fresh one over it, never by writing in place, which
@@ -25,7 +25,7 @@
 //!
 //! No cleaning of the output dir, no dependency tracking. Stale files from
 //! prior builds remain unless you `rm -rf` first, with one exception: a
-//! `_redirects` that twyla generated (see [`crate::redirect::remove_stale`])
+//! `_redirects` that twyla generated (see [`crate::render::redirect::remove_stale`])
 //! is removed once the site has no redirects left. Revisit once we're confident
 //! about a stable dir layout.
 
@@ -34,7 +34,7 @@ use std::path::PathBuf;
 
 use typst_kit::timer::Timer;
 
-use crate::project::TwylaContext;
+use crate::TwylaContext;
 use crate::render::{Output, Outputs, RenderError, RenderWorld};
 
 pub struct Build {
@@ -64,7 +64,7 @@ impl std::error::Error for BuildError {}
 pub fn run(build: Build) -> Result<BuildSummary, BuildError> {
     let mut world = RenderWorld::new(&build.ctx).map_err(BuildError::Render)?;
     if build.progress {
-        world.set_progress(crate::progress::stderr());
+        world.set_progress(crate::render::progress::stderr());
     }
     let mut timer = Timer::new_or_placeholder(std::env::var_os("TWYLA_TIMING").map(PathBuf::from));
     let outputs = timer
@@ -77,9 +77,11 @@ pub fn run(build: Build) -> Result<BuildSummary, BuildError> {
                     context: "writing site outputs".to_string(),
                     source: e,
                 })?;
-            crate::redirect::remove_stale(
+            crate::render::redirect::remove_stale(
                 &build.output_dir,
-                outputs.get(crate::redirect::REDIRECTS_PATH).is_some(),
+                outputs
+                    .get(crate::render::redirect::REDIRECTS_PATH)
+                    .is_some(),
             )
             .map_err(|e| BuildError::Io {
                 context: "removing a stale generated _redirects".to_string(),
@@ -126,7 +128,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         use std::path::Path;
 
-        use crate::cache::Cache;
+        use crate::render::cache::Cache;
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -139,7 +141,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(root.join("content/main.scss"), "a { b: c }").unwrap();
-        let ctx = crate::project::TwylaContext::new(root, None).unwrap();
+        let ctx = crate::TwylaContext::new(root, None).unwrap();
         let out = root.join("public");
         let build = || {
             run(Build {
@@ -150,7 +152,7 @@ mod tests {
             .unwrap()
         };
         let store = Cache::new(&ctx.root, ctx.cache_dir.clone());
-        let digest = |bytes: &[u8]| crate::ledger::sha256(bytes);
+        let digest = |bytes: &[u8]| twyla_core::ledger::sha256(bytes);
 
         build();
         let css = std::fs::read(out.join("main.css")).unwrap();

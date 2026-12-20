@@ -10,11 +10,11 @@ use std::time::{Duration, SystemTime};
 use notify::event::{DataChange, ModifyKind, RemoveKind};
 use notify::{Event, EventKind};
 
-use twyla::ledger::FINE_RACY_WINDOW;
-use twyla::project::TwylaContext;
-use twyla::session::RenderSession;
+use twyla::RenderSession;
+use twyla::TwylaContext;
 use twyla::watch::{Backend, Watcher};
 use twyla_core::fs::{ChangedPaths, Stamp};
+use twyla_core::ledger::FINE_RACY_WINDOW;
 
 #[derive(Default)]
 struct Fake {

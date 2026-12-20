@@ -50,9 +50,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::project::TwylaContext;
-use crate::render::{Emit, Output, Outputs, RenderError};
-use crate::session::RenderSession;
+use crate::RenderSession;
+use crate::TwylaContext;
+use crate::render::{Output, Outputs, RenderError};
+use twyla_core::emit::Emit;
 use twyla_core::fs::{Stamp, WatchSet};
 
 // ---------------------------------------------------------------------------
@@ -417,7 +418,7 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
                     Output::Doc(doc) => format!("doc {}", doc.html),
                     Output::Asset(OutputAsset { asset, .. }) => match &asset.built.emit {
                         Emit::Bytes(bytes) => {
-                            format!("bytes {}", hex::encode(crate::ledger::sha256(bytes)))
+                            format!("bytes {}", hex::encode(twyla_core::ledger::sha256(bytes)))
                         }
                         // Content-addressed: the digest is the object.
                         Emit::Object(_) => format!("bytes {}", hex::encode(asset.built.sha256)),
@@ -433,7 +434,10 @@ fn snapshot(result: &Result<Outputs, RenderError>, base: &Path) -> Snapshot {
                     }
                     Output::Static(file) => format!("static {}", rel(&file.path)),
                     Output::Generated(OutputGenerated { bytes, .. }) => {
-                        format!("generated {}", hex::encode(crate::ledger::sha256(bytes)))
+                        format!(
+                            "generated {}",
+                            hex::encode(twyla_core::ledger::sha256(bytes))
+                        )
                     }
                 };
                 (output.key().to_string(), digest)
@@ -518,10 +522,9 @@ fn stale_paths(watch: &WatchSet) -> Vec<PathBuf> {
         .iter()
         .filter(|(path, stamp)| {
             !stamp.matches_now(path)
-                || watch
-                    .racy
-                    .get(*path)
-                    .is_some_and(|hash| crate::ledger::observe_hash(path).1.ok() != Some(*hash))
+                || watch.racy.get(*path).is_some_and(|hash| {
+                    twyla_core::ledger::observe_hash(path).1.ok() != Some(*hash)
+                })
         })
         .map(|(path, _)| path.clone())
         .collect()
@@ -1411,7 +1414,7 @@ fn print_output_paths_for_parent() {
 /// The same site built by two processes gets the same output paths.
 ///
 /// Fails today: an inline `document(output: auto)` is named by
-/// [`ResolvedDocument::sha256_hex`](crate::document::ResolvedDocument::sha256_hex),
+/// [`ResolvedDocument::sha256_hex`](crate::render::ResolvedDocument::sha256_hex),
 /// which feeds the body `Content` through `std::hash::Hash`. typst's `Content`
 /// hash is only meant to be stable within one process: it hashes each
 /// element's vtable *address* (`Element` → `typst_utils::Static`, which

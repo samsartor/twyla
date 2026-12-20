@@ -6,11 +6,11 @@ use twyla_render::output::OutputGenerated;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use twyla::TwylaContext;
 use twyla::build::{Build, run as build_run};
-use twyla::lint::{Page, lint_page};
-use twyla::project::TwylaContext;
-use twyla::redirect::GENERATED_HEADER;
+use twyla::render::redirect::GENERATED_HEADER;
 use twyla::render::{Output, Outputs, render_site};
+use twyla_render::test_support::{Page, lint_page};
 use typst::syntax::Span;
 
 fn site() -> PathBuf {
