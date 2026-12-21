@@ -1,8 +1,10 @@
-// Reference-page rendering. Everything here turns the reflected stdlib (via
-// `twyla-reflect.describe`, see src/reflect.rs) into typst-reference-style HTML:
-// a left table-of-contents, a code-block function signature with colored type
-// pills, and a parameter list. Imported by `lib.typ`, so it's only in scope
-// when the build runs with `--reflect` (which `serve-doc`/`build-doc` do).
+// Reference-page rendering. Turns conceptual pages and the reflected stdlib
+// (via `twyla-reflect.describe`, see crates/render/src/reflect.rs) into
+// typst-reference-style HTML: a persistent multi-page sidebar with active-page
+// expansion, section cards on the Reference landing page, Previous/Next page
+// navigation, code-block function signatures with colored type pills, and
+// parameter lists. Imported by `lib.typ`, so it is only in scope under
+// `--reflect`.
 
 #let describe = twyla-reflect.describe
 
@@ -61,13 +63,43 @@
 // `document.url`) carry — it's machinery, not a user-facing argument.
 #let visible-params(d) = d.at("params", default: ()).filter(p => p.name not in ("self", "this"))
 
-// --- the function signature code block ------------------------------------
-//
-// Mirrors typst's reference: `name(arg: type, …) -> type`, params on their own
-// indented lines, rendered in an always-dark code panel. `receiver` prefixes
-// the name to spell out how the item is reached — `asset.` for a constructor
-// (`asset.sass(..)`), `asset.*.` for a method shared by every asset type
-// (`asset.*.read(..)`), `document.` for a type's own method (`document.url()`).
+// --- badges & headings ----------------------------------------------------
+
+#let flag-pill(text) = html.span(class: "param-flag", text)
+
+// Page or section heading with both a stable HTML `id` and a matching Typst
+// `<label>`, so cross-references (`#link(<anchor>)[...]`) resolve across pages
+// and are verified at compile time.
+#let section-heading(title, anchor, depth: 2) = {
+  let head = html.elem(
+    "h" + str(calc.min(depth, 6)),
+    attrs: (id: anchor),
+    title,
+  )
+  [#head#label(anchor)]
+}
+
+#let page-heading(title, anchor) = section-heading(title, anchor, depth: 1)
+
+#let item-anchor(name, prefix) = if prefix == "" { name } else { prefix + "-" + name }
+
+// API item heading with stable `id`, Typst `<label>`, and optional kind badges
+// (`Element`, `Contextual`, `Module`, `Value`).
+#let ref-heading(name, anchor, depth, badges: ()) = {
+  let head = html.elem(
+    "h" + str(calc.min(depth, 6)),
+    attrs: (id: anchor, class: "ref-item"),
+    {
+      html.elem("code", name)
+      if badges.len() > 0 {
+        html.span(class: "ref-badges", badges.map(flag-pill).join())
+      }
+    },
+  )
+  [#head#label(anchor)]
+}
+
+// --- function & value signatures -----------------------------------------
 
 #let render-signature(d, receiver: "") = html.elem("pre", attrs: (class: "signature"), {
   if receiver != "" { html.span(class: "sig-recv", receiver) }
@@ -90,6 +122,16 @@
   }
 })
 
+#let render-value-signature(name, type-name, value-repr: none) = html.elem("pre", attrs: (class: "signature"), {
+  html.span(class: "sig-fn", name)
+  ": "
+  type-pill(type-name)
+  if value-repr != none {
+    " = "
+    value-repr
+  }
+})
+
 // --- one parameter --------------------------------------------------------
 
 #let render-param(p) = html.elem("div", attrs: (class: "param"), {
@@ -99,41 +141,17 @@
     if "default" in p {
       html.span(class: "param-default", "= " + repr(p.default))
     }
+    if p.required { flag-pill("Required") }
+    if p.positional and not p.named { flag-pill("Positional") }
+    if p.settable { flag-pill("Settable") }
   })
-  // The baked `///` docs are twyla's own builtin comments, authored as typst
-  // markup — eval as markup so prose, lists, inline code, fenced blocks, and
-  // tables all render. A doc comment that fails to parse fails the build.
-  // `describe` now evals doc comments to content in Rust (so failures name the
-  // builtin + Rust source), so `p.docs` is content, not a string to re-eval.
   if p.docs != none {
     html.elem("div", attrs: (class: "param-body"), p.docs)
   }
 })
 
-// --- one reflected item (function / type / module) ------------------------
-//
-// Driven by the binding `name` (not `describe`'s, which modules lack), so a
-// module like `asset` gets its own section heading and its members are
-// namespaced under it. `prefix` builds stable, collision-free anchor ids:
-// top-level items use their bare name (`document`, `asset`), nested ones are
-// namespaced under their parent (`asset-file`, `asset-file-url`).
+// --- reflected item rendering --------------------------------------------
 
-#let item-anchor(name, prefix) = if prefix == "" { name } else { prefix + "-" + name }
-
-// The heading carries both the explicit `id` (so the TOC and external links use
-// a stable, predictable anchor) and a typst `label`, so the builtins' own doc
-// comments can cross-reference each other with `#link(<documents>)`. Typst's
-// HTML export reuses the pre-set `id` for the label's anchor (see typst-html
-// link.rs `assign`), so the two always agree.
-#let ref-heading(name, anchor, depth) = {
-  let head = html.elem("h" + str(calc.min(depth, 6)), attrs: (id: anchor, class: "ref-item"), html.elem("code", name))
-  [#head#label(anchor)]
-}
-
-// Members are rendered in one of two styles, set by their parent:
-//   • constructor — a callable item reached by a path (`asset.sass`, `document`)
-//   • method      — a function called on an instance (`.url()`, `.read()`)
-// `display` is the heading/TOC label, `receiver` the signature name prefix.
 #let constructor-style(name, parent) = (
   display: if parent == "" { name } else { parent + "." + name },
   receiver: if parent == "" { "" } else { parent + "." },
@@ -143,57 +161,58 @@
   receiver: receiver,
 )
 
-// `twyla-reflect.describe` only knows about native functions, types, and
-// symbols. A few reference entries are plain values (currently
-// `sys.twyla-version`), so render those explicitly instead of silently dropping
-// them when `describe` returns `none`.
-#let is-reference-value(value) = type(value) == version
+#let item-badges(d, extra-badges: ()) = {
+  let badges = ()
+  if d.at("element", default: false) == true { badges.push("Element") }
+  if d.at("contextual", default: false) == true { badges.push("Contextual") }
+  for b in extra-badges {
+    if b not in badges { badges.push(b) }
+  }
+  badges
+}
 
-#let render-value-signature(name, value) = html.elem("pre", attrs: (class: "signature"), {
-  html.span(class: "sig-fn", name)
-  ": "
-  type-pill(repr(type(value)))
-  " = "
-  repr(value)
-})
-
-#let render-item(name, value, depth: 2, prefix: "", skip-members: (), display: none, receiver: "", docs: none) = {
+#let render-ref-item(
+  name,
+  value,
+  depth: 2,
+  prefix: "",
+  skip-members: (),
+  display: none,
+  receiver: "",
+  intro: none,
+  extra-badges: (),
+) = {
   let anchor = item-anchor(name, prefix)
   let head-label = if display == none { name } else { display }
 
-  // A bare module (e.g. `asset`): a section heading, then its members.
   if type(value) == module {
-    ref-heading(head-label, anchor, depth)
-    // The `asset` types share `.url()`/`.read()`: promote them to the head of
-    // the section (reflected off the first type, `asset.file`, their canonical
-    // source) as methods on any asset (`asset.*.`), then render each type as a
-    // constructor with only the methods of its own (`asset.svg`'s `.elem-id()`,
-    // `asset.js`'s `.preload()`). A type's own `.read()` (same name, its own
-    // docs) is skipped too: the shared one stands for it.
+    ref-heading(head-label, anchor, depth, badges: ("Module",))
+    if intro != none { intro }
     let shared = if name == "asset" {
       dictionary(describe(dictionary(value).values().first()).scope)
     } else { (:) }
     for (m-name, m) in shared {
-      render-item(m-name, m, depth: depth + 1, prefix: anchor, ..method-style(m-name, "asset.*."))
+      render-ref-item(m-name, m, depth: depth + 1, prefix: anchor, ..method-style(m-name, "asset.*."))
     }
     for (member-name, member) in dictionary(value) {
-      render-item(member-name, member, depth: depth + 1, prefix: anchor,
-        skip-members: shared.keys(), ..constructor-style(member-name, name))
+      render-ref-item(
+        member-name,
+        member,
+        depth: depth + 1,
+        prefix: anchor,
+        skip-members: shared.keys(),
+        ..constructor-style(member-name, name),
+      )
     }
     return
   }
 
   let d = describe(value)
   if d == none {
-    if is-reference-value(value) {
-      ref-heading(head-label, anchor, depth)
-      render-value-signature(head-label, value)
-      if docs != none { docs } else { render-value-docs(name, value) }
-    }
     return
   }
 
-  ref-heading(head-label, anchor, depth)
+  ref-heading(head-label, anchor, depth, badges: item-badges(d, extra-badges: extra-badges))
   render-signature(d, receiver: receiver)
 
   if d.docs != none {
@@ -208,74 +227,367 @@
     html.elem("div", attrs: (class: "returns"), { strong("Returns") + [ ]; render-type(d.returns) })
   }
 
-  // Associated scope (e.g. `document.url`) — rendered as methods on this item.
-  // `skip-members` drops the `asset` types' shared `.url`/`.read`, promoted
-  // to the section head instead.
   if d.at("scope", default: none) != none {
+    let method-recv = if receiver != "" { receiver + d.name + "." } else { d.name + "." }
     for (member-name, member) in dictionary(d.scope) {
       if member-name in skip-members { continue }
-      render-item(member-name, member, depth: depth + 1, prefix: anchor, ..method-style(member-name, d.name + "."))
+      render-ref-item(
+        member-name,
+        member,
+        depth: depth + 1,
+        prefix: anchor,
+        ..method-style(member-name, method-recv),
+      )
     }
   }
 }
 
-// --- table of contents ----------------------------------------------------
-//
-// Walks the same items as `render-item` to collect (name, anchor, children)
-// triples, then renders them as a nested nav list linking to the anchors.
+#let render-value-entry(entry, depth: 2) = {
+  let name = entry.name
+  let anchor = entry.at("anchor", default: name)
+  let type-name = if "value" in entry { repr(type(entry.value)) } else { entry.type }
+  let val-repr = if "value" in entry { repr(entry.value) } else { entry.at("value-repr", default: none) }
+  ref-heading(name, anchor, depth, badges: ("Value",))
+  render-value-signature(name, type-name, value-repr: val-repr)
+  if entry.at("docs", default: none) != none {
+    entry.docs
+  }
+}
 
-// Mirrors `render-item`'s walk, carrying the same `display` label so the TOC
-// reads `.url()` for methods and `asset.file` for constructors. Takes the same
-// `..constructor-style`/`..method-style` spread as `render-item`, so it also
-// accepts `receiver` — unused here (the TOC renders no signature).
-#let toc-entries(name, value, prefix: "", skip-members: (), display: none, receiver: "") = {
+#let render-api-items(items) = {
+  for entry in items {
+    let kind = entry.at("kind", default: "ref")
+    if kind == "value" {
+      render-value-entry(entry, depth: 2)
+    } else {
+      render-ref-item(
+        entry.name,
+        entry.value,
+        intro: entry.at("intro", default: none),
+        extra-badges: entry.at("badges", default: ()),
+      )
+    }
+  }
+}
+
+// --- multi-page reference navigation -------------------------------------
+//
+// Single source of truth for the Reference landing page cards, persistent
+// sidebar TOC, and Previous/Next footer links.
+
+#let reference-api-items = (
+  (kind: "ref", name: "document", value: document),
+  (kind: "ref", name: "documents", value: documents, badges: ("Contextual",)),
+  (
+    kind: "ref",
+    name: "asset",
+    value: asset,
+    intro: [
+      See #link(<assets-concept>)[Assets] for the high-level asset model,
+      caching, consumption modes, and #link(<asset-output>)[Output paths].
+      Every asset type exposes `.url()` and `.read()` below, followed by the
+      seven asset constructors.
+    ],
+  ),
+  (kind: "ref", name: "raw-html", value: raw-html),
+  (kind: "ref", name: "plain-text", value: plain-text),
+  (
+    kind: "value",
+    name: "sys.twyla-version",
+    value: sys.twyla-version,
+    docs: [
+      The version of Twyla currently compiling the site, exposed as a Typst
+      `version` value. Use its presence in `sys` to detect whether a file is
+      being compiled by Twyla or by plain Typst:
+
+      ```example
+      #if "twyla-version" in dictionary(sys) [
+        Built with Twyla #sys.twyla-version
+      ] else [
+        Built with plain Typst
+      ]
+      ```
+    ],
+  ),
+  (
+    kind: "value",
+    name: "sys.inputs.base_url",
+    type: "str",
+    docs: [
+      The `--base-url` (or `TWYLA_BASE_URL`) value passed to Twyla with any
+      trailing `/` removed, or `""` when no base URL is configured. Useful for
+      building absolute URLs in feeds, Open Graph tags, or canonical links:
+
+      ```example
+      #let origin = sys.inputs.at("base_url", default: "")
+      #context html.elem("meta", attrs: (
+        property: "og:url",
+        content: if origin != "" { document.url() } else { "https://example.com" + document.url() },
+      ))
+      ```
+    ],
+  ),
+)
+
+#let reference-pages = (
+  (
+    group: none,
+    output: "/reference/index.html",
+    href: "/reference/",
+    title: "Overview",
+    summary: "How Twyla compiles a site as a single Typst bundle.",
+    children: (),
+  ),
+  (
+    group: "Concepts",
+    output: "/reference/documents/index.html",
+    href: "/reference/documents/",
+    title: "Documents & pages",
+    summary: "Page metadata, inline documents, project routing, and redirects.",
+    children: (
+      (title: "Project layout & routing", anchor: "project-layout"),
+      (title: "Redirects", anchor: "redirects"),
+    ),
+  ),
+  (
+    group: "Concepts",
+    output: "/reference/assets/index.html",
+    href: "/reference/assets/",
+    title: "Assets",
+    summary: "Content-addressed builds, asset types, caching, and output paths.",
+    children: (
+      (title: "Asset types at a glance", anchor: "assets-overview"),
+      (title: "Output paths", anchor: "asset-output"),
+    ),
+  ),
+  (
+    group: "Concepts",
+    output: "/reference/javascript/index.html",
+    href: "/reference/javascript/",
+    title: "JavaScript & TypeScript",
+    summary: "Rolldown bundling, code splitting, asset queries, workers, and import.meta.",
+    children: (
+      (title: "Code splitting & chunks", anchor: "js-splitting"),
+      (title: "Imports, queries & workers", anchor: "js-imports"),
+      (title: "Environment & import.meta", anchor: "js-env"),
+    ),
+  ),
+  (
+    group: "Concepts",
+    output: "/reference/templates/index.html",
+    href: "/reference/templates/",
+    title: "HTML & templates",
+    summary: "Typst's html module, templates/lib.typ wrapping by kind, and remote themes.",
+    children: (
+      (title: "Templates & themes", anchor: "templates"),
+    ),
+  ),
+  (
+    group: "Concepts",
+    output: "/reference/migrating/index.html",
+    href: "/reference/migrating/",
+    title: "Migrating an existing site",
+    summary: "Diff-driven conversion from Zola or Hugo with twyla convert.",
+    children: (),
+  ),
+  (
+    group: "API",
+    output: "/reference/api/index.html",
+    href: "/reference/api/",
+    title: "Twyla API Extensions",
+    summary: "Reflected reference for document, documents, asset.*, raw-html, plain-text, and sys.*.",
+    api: true,
+    children: (),
+  ),
+  (
+    group: "CLI",
+    output: "/reference/cli/index.html",
+    href: "/reference/cli/",
+    title: "Commands & flags",
+    summary: "Global flags, environment variables, and serve, build, convert, and md2typ.",
+    children: (
+      (title: "Common flags & env vars", anchor: "cli-common"),
+      (title: "twyla serve", anchor: "cli-serve", code: true),
+      (title: "twyla build", anchor: "cli-build", code: true),
+      (title: "twyla convert", anchor: "cli-convert", code: true),
+      (title: "twyla md2typ", anchor: "cli-md2typ", code: true),
+    ),
+  ),
+)
+
+// Walk a reflected item for sidebar entries. When `deep` is true (on the API
+// page itself), include nested methods and `asset.*` constructors; otherwise
+// emit only the top-level symbol so other pages stay concise.
+#let api-toc-entries(name, value, base-href: "", prefix: "", skip-members: (), display: none, receiver: "", deep: true) = {
   let anchor = item-anchor(name, prefix)
   let children = ()
-  if type(value) == module {
-    // The `asset` types' shared scope is promoted to the section head (as
-    // methods), and not listed under each type.
-    let shared = if name == "asset" {
-      dictionary(describe(dictionary(value).values().first()).scope)
-    } else { (:) }
-    for (m-name, m) in shared {
-      children += toc-entries(m-name, m, prefix: anchor, ..method-style(m-name, "asset.*."))
-    }
-    // Constructors keep their bare name in the sidebar — they're already nested
-    // under the module (`sass`, not `asset.sass`); the body heading qualifies.
-    for (member-name, member) in dictionary(value) {
-      children += toc-entries(member-name, member, prefix: anchor, skip-members: shared.keys())
-    }
-  } else {
-    let d = describe(value)
-    if d == none and not is-reference-value(value) { return () }
-    if d != none and d.at("scope", default: none) != none {
-      for (member-name, member) in dictionary(d.scope) {
-        if member-name in skip-members { continue }
-        children += toc-entries(member-name, member, prefix: anchor, ..method-style(member-name, d.name + "."))
+  if deep {
+    if type(value) == module {
+      let shared = if name == "asset" {
+        dictionary(describe(dictionary(value).values().first()).scope)
+      } else { (:) }
+      for (m-name, m) in shared {
+        children += api-toc-entries(m-name, m, base-href: base-href, prefix: anchor, ..method-style(m-name, "asset.*."), deep: true)
+      }
+      for (member-name, member) in dictionary(value) {
+        children += api-toc-entries(member-name, member, base-href: base-href, prefix: anchor, skip-members: shared.keys(), deep: true)
+      }
+    } else {
+      let d = describe(value)
+      if d == none { return () }
+      if d.at("scope", default: none) != none {
+        let method-recv = if receiver != "" { receiver + d.name + "." } else { d.name + "." }
+        for (member-name, member) in dictionary(d.scope) {
+          if member-name in skip-members { continue }
+          children += api-toc-entries(member-name, member, base-href: base-href, prefix: anchor, ..method-style(member-name, method-recv), deep: true)
+        }
       }
     }
+  } else if type(value) != module and describe(value) == none {
+    return ()
   }
-  ((name: if display == none { name } else { display }, anchor: anchor, children: children),)
+  ((
+    name: if display == none { name } else { display },
+    href: base-href + "#" + anchor,
+    code: true,
+    children: children,
+  ),)
 }
 
-#let toc-list(entries) = html.elem("ul", {
+#let render-toc-list(entries) = html.elem("ul", {
   for e in entries {
     html.elem("li", {
-      html.a(href: "#" + e.anchor, html.elem("code", e.name))
-      if e.children.len() > 0 { toc-list(e.children) }
+      html.a(
+        href: e.href,
+        ..if e.at("active", default: false) { (class: "toc-active") } else { (:) },
+        if e.at("code", default: false) { html.elem("code", e.name) } else { e.name },
+      )
+      if e.children.len() > 0 { render-toc-list(e.children) }
     })
   }
 })
 
-// `items` is an array of (name, value[, docs]) entries — the binding name plus
-// the reflected builtin, with optional prose for plain value entries.
-#let reference-toc(items) = {
-  html.div(class: "toc-title", "Reference")
-  toc-list(items.map(item => toc-entries(item.at(0), item.at(1))).join())
+// Persistent multi-page Reference sidebar. Highlights the current page and
+// expands its in-page sections (or nested API items on `/reference/api/`).
+#let reference-sidebar() = context {
+  let current = document.output
+  let is-overview = current == "/reference/index.html"
+  html.div(class: "toc-title", html.a(
+    href: "/reference/",
+    ..if is-overview { (class: "toc-active") } else { (:) },
+    "Reference",
+  ))
+
+  for group-name in ("Concepts", "API", "CLI") {
+    let pages = reference-pages.filter(p => p.group == group-name)
+    html.div(class: "toc-group", {
+      html.div(class: "toc-group-title", group-name)
+      if group-name == "API" {
+        let api-page = pages.first()
+        let on-api = current == api-page.output
+        let base-href = if on-api { "" } else { api-page.href }
+        let entries = reference-api-items.map(item => {
+          let kind = item.at("kind", default: "ref")
+          if kind == "value" {
+            let anchor = item.at("anchor", default: item.name)
+            ((name: item.name, href: base-href + "#" + anchor, code: true, children: ()),)
+          } else {
+            api-toc-entries(item.name, item.value, base-href: base-href, deep: on-api)
+          }
+        }).join()
+        render-toc-list((
+          (
+            name: api-page.title,
+            href: api-page.href,
+            code: false,
+            active: on-api,
+            children: entries,
+          ),
+        ))
+      } else {
+        let entries = pages.map(p => {
+          let active = current == p.output
+          let children = if active {
+            p.children.map(c => (
+              name: c.title,
+              href: "#" + c.anchor,
+              code: c.at("code", default: false),
+              children: (),
+            ))
+          } else { () }
+          (
+            name: p.title,
+            href: p.href,
+            code: false,
+            active: active,
+            children: children,
+          )
+        })
+        render-toc-list(entries)
+      }
+    })
+  }
 }
 
-#let reference-body(items) = {
-  html.elem("h1", attrs: (id: "reference"), "Reference")
-  [The functions and types Twyla adds to Typst's standard library.]
-  for item in items { render-item(item.at(0), item.at(1), docs: item.at(2, default: none)) }
+// Section cards for the Reference landing page (`/reference/`).
+#let reference-cards() = {
+  let concept-pages = reference-pages.filter(p => p.group == "Concepts")
+  html.elem("h2", "Concepts")
+  html.div(class: "ref-cards", {
+    for p in concept-pages {
+      html.a(class: "ref-card", href: p.href, {
+        html.div(class: "ref-card-title", p.title)
+        html.div(class: "ref-card-summary", p.summary)
+      })
+    }
+  })
+
+  let ref-pages = reference-pages.filter(p => p.group in ("API", "CLI"))
+  html.elem("h2", "API & CLI")
+  html.div(class: "ref-cards", {
+    html.a(
+      class: "ref-card",
+      href: "https://typst.app/docs/reference/",
+      target: "_blank",
+      rel: ("noopener", "external"),
+      {
+        html.div(class: "ref-card-title", "Typst API ↗")
+        html.div(
+          class: "ref-card-summary",
+          "Typst's built-in standard library, scripting language, and html module on typst.app.",
+        )
+      },
+    )
+    for p in ref-pages {
+      html.a(class: "ref-card", href: p.href, {
+        html.div(class: "ref-card-title", p.title)
+        html.div(class: "ref-card-summary", p.summary)
+      })
+    }
+  })
+}
+
+// Previous / Next page links rendered at the bottom of every Reference page.
+#let reference-pager() = context {
+  let current = document.output
+  let idx = reference-pages.position(p => p.output == current)
+  if idx == none { return }
+  let prev = if idx > 0 { reference-pages.at(idx - 1) } else { none }
+  let next = if idx + 1 < reference-pages.len() { reference-pages.at(idx + 1) } else { none }
+  html.elem("nav", attrs: (class: "ref-pager", "aria-label": "Reference pages"), {
+    if prev != none {
+      html.a(class: "ref-pager-link ref-pager-prev", href: prev.href, {
+        html.span(class: "ref-pager-label", "← Previous")
+        html.span(class: "ref-pager-title", prev.title)
+      })
+    } else {
+      html.span()
+    }
+    if next != none {
+      html.a(class: "ref-pager-link ref-pager-next", href: next.href, {
+        html.span(class: "ref-pager-label", "Next →")
+        html.span(class: "ref-pager-title", next.title)
+      })
+    }
+  })
 }

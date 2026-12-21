@@ -8,18 +8,30 @@ use typst_library::loading::Encoding;
 
 pub(crate) use twyla_core::asset::file::{FileSpec, build};
 
-/// Pulls in a file verbatim as an asset.
+/// Copies a project file verbatim into the asset pipeline.
 ///
-/// ```typ
-/// #context html.elem("img", attrs: (src: asset.file("logo.svg").url()))
+/// The file's bytes are content-fingerprinted without transformation and
+/// tracked for hot-reload invalidation. Use #link(<asset-raw>)[`asset.raw`]
+/// instead when emitting in-memory text or bytes that do not come from a file
+/// on disk. `output` is settable with `#set asset.file(..)`.
+///
+/// ```example
+/// // Link to a fingerprinted copy:
+/// #context html.img(src: asset.file("icon.svg").url(), alt: "Icon")
+///
+/// // Or emit at a fixed root path without rendering any HTML:
+/// #asset.file("icon.svg", output: "/favicon.svg")
 /// ```
 #[elem(scope, name = "file")]
 pub struct FileAsset {
-    /// Path to the file, relative to the calling file.
+    /// Path to the file. A leading `/` resolves from the project root;
+    /// otherwise the path resolves relative to the calling `.typ` file.
     #[required]
     pub path: PathOrStr,
 
-    /// Bundle-relative output path policy.
+    /// Output path policy: `auto`, an explicit bundle path, or a
+    /// `(hash, ext, stem) => str` function. See
+    /// #link(<asset-output>)[Output paths].
     #[default(OutputReq::Auto)]
     pub output: OutputReq,
 }

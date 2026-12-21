@@ -7,37 +7,55 @@ use typst_library::loading::Encoding;
 
 pub(crate) use twyla_asset_sass::{Format, SassSpec, build};
 
-/// Compile a Sass/SCSS file to a fingerprinted CSS asset.
+/// Compiles a Sass or SCSS stylesheet to CSS with
+/// #link("https://github.com/connorskees/grass")[grass].
 ///
-/// `minify` is a settable field, so `#set asset.sass(minify: false)` switches a
-/// whole page (or site) to expanded output.
+/// Every `@use` and `@import` partial (and every candidate path probed during
+/// resolution) is tracked for hot-reload invalidation and confined to the
+/// project root (or to the external template directory when compiled from an
+/// external template). For file sources, imports resolve relative to the entry
+/// file's directory; for byte sources, imports resolve from the project root.
 ///
-/// ```typ
-/// #context html.elem("link", attrs: (
+/// All optional fields are settable, so `#set asset.sass(minify: false)`
+/// switches an entire scope to expanded CSS output.
+///
+/// ```example
+/// // Link a compiled stylesheet:
+/// #context html.link(
 ///   rel: "stylesheet",
-///   href: asset.sass("main.scss").url(),
-/// ))
+///   href: asset.sass("/sass/main.sass").url(),
+/// )
+///
+/// // Or compile inline SCSS bytes and inline the CSS:
+/// #context html.style(
+///   asset.sass(bytes("$accent: #0a7ea4; a { color: $accent; }"), format: "scss").read()
+/// )
 /// ```
 #[elem(scope, name = "sass")]
 pub struct SassAsset {
-    /// A `.sass`/`.scss` path relative to the calling file, or stylesheet
-    /// source as bytes.
+    /// A `.sass`/`.scss` project path (leading `/` from the project root,
+    /// otherwise relative to the calling file), or UTF-8 stylesheet source as
+    /// `bytes`.
     #[required]
     pub path: AssetInput,
 
-    /// Input syntax. For file sources, `{auto}` detects Sass from a `.sass`
-    /// extension and otherwise uses SCSS. Byte sources have no extension and
-    /// therefore require an explicit `"sass"` or `"scss"` format.
+    /// Input stylesheet syntax: `"sass"` (indented syntax), `"scss"`, or
+    /// `auto`.
+    ///
+    /// For file sources, `auto` (default) chooses `"sass"` for `.sass`
+    /// extensions and `"scss"` otherwise. Byte sources have no filename
+    /// extension and require an explicit `"sass"` or `"scss"`.
     #[default(Format::Auto)]
     pub format: Format,
 
-    /// Minify the output with grass's compressed style (strips whitespace,
-    /// comments, and other redundant characters). Part of the asset key, so the
-    /// minified and expanded builds of one file resolve to distinct assets.
+    /// Minify CSS output using grass's compressed style. Part of the asset key,
+    /// so minified and expanded builds of the same file are distinct assets.
     #[default(true)]
     pub minify: bool,
 
-    /// Bundle-relative output path policy.
+    /// Output path policy: `auto`, an explicit bundle path, or a
+    /// `(hash, ext, stem) => str` function. See
+    /// #link(<asset-output>)[Output paths].
     #[default(OutputReq::Auto)]
     pub output: OutputReq,
 }

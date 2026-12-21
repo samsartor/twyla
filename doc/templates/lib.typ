@@ -1,8 +1,6 @@
 // Theme entry point. Automatically loaded by twyla (`templates/lib.typ`) and
-// exposed to pages as the global `template` module. Exports `root-template`
-// and `page-template`; `dir-template` is intentionally omitted so
-// `content/reference/main.typ` (default kind `"dir"`) can compose `page-shell`
-// directly with its custom sidebar without double-wrapping.
+// exposed to pages as the global `template` module. Exports `root-template`,
+// `page-template`, and `reference-template` (for `kind: "reference"` pages).
 
 #import "@preview/frame-it:2.0.0": *
 
@@ -47,7 +45,15 @@
   })
 })
 
-// Automatic templates: `root-template` wraps `content/main.typ`, and
-// `page-template` wraps ordinary leaf pages.
+// Automatic templates: `root-template` wraps `content/main.typ`,
+// `page-template` wraps ordinary leaf pages, and `reference-template` wraps
+// every `kind: "reference"` page with the shared sidebar and pager.
 #let root-template(body) = page-shell(body)
 #let page-template(body) = page-shell(body)
+#let reference-template(body) = page-shell(
+  sidebar: reference-sidebar(),
+  {
+    body
+    reference-pager()
+  },
+)

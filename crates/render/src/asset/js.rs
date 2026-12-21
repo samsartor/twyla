@@ -15,232 +15,117 @@ use super::{
 
 pub(crate) use twyla_asset_js::{Format, JsOptions, JsSpec, Platform, build_group};
 
-/// Bundle a JavaScript, TypeScript or JSX entry module — and everything it
-/// imports — into fingerprinted JS files with
+/// Bundles a JavaScript, TypeScript, or JSX entry module and everything it
+/// imports into fingerprinted JS files using
 /// #link("https://rolldown.rs")[rolldown].
 ///
-/// Imports resolve the way a bundler resolves them: relative paths, packages
-/// in `node_modules` (`package.json` `exports`, with the platform's
-/// conditions), and `tsconfig.json` `paths` aliases. A path starting with
-/// `/` (`import { x } from "/scripts/x.ts"`) is relative to the project
-/// root, as in typst, in every kind of import (static, dynamic, queried,
-/// `inject`). TypeScript and JSX are
-/// compiled using the `tsconfig.json` that governs the entry (its `jsx`,
-/// `jsxImportSource`, `jsxFactory`, decorator options, …), applied to every
-/// module in the bundle. Install packages with your package manager as
-/// usual; twyla only reads `node_modules`, it never runs anything.
+/// Bundling runs entirely in Rust without executing Node, JS config files, or
+/// JS plugins. Every file read is sandboxed to the project root and tracked for
+/// hot-reload invalidation, and all optional fields are settable with
+/// `#set asset.js(..)`. Unlike other asset types, `asset.js` has no `output`
+/// parameter: entries and chunks always land flat under `assets/` so relative
+/// chunk imports remain valid.
 ///
-/// Every file the bundle reads must be inside the project: imports that
-/// reach outside it (including through a symlink) fail to resolve. Only
-/// JavaScript, TypeScript, JSON and text modules can be imported as code.
-/// Any other file can be imported with a query, as in Vite:
+/// See #link(<javascript>)[JavaScript & TypeScript] for details on shared-chunk
+/// code splitting, module and `tsconfig.json` resolution, Vite-style asset
+/// queries (`?raw`, `?url`, `?inline`, `?worker`), web workers, and
+/// `process.env.NODE_ENV` / `import.meta.env`.
 ///
-/// - `import shader from "./shader.glsl?raw"`: the file's contents, as a
-///   string (any file, including a `.ts` file, whose source isn't compiled;
-///   it must be valid UTF-8).
-/// - `import logo from "./logo.png?url"`: the file's URL. The file is
-///   emitted exactly as `asset.file` would emit it by default, at the same
-///   URL (always that default fingerprinted name: an `output:` given to an
-///   `asset.file` of the same file doesn't apply), along with every entry
-///   whose code imports it (also when the entry is only inlined with
-///   `.read()`: the URL is absolute, so it works from anywhere). A file
-///   imported by a relative path through a symlink is named after the link,
-///   like `asset.file` names it; one reached through a package or a
-///   `paths` alias is named after the file the link points to.
-/// - `import icon from "./icon.svg?inline"`: the file as a `data:` URL
-///   (`data:image/svg+xml;base64,…`), with its type from its extension.
-///
-/// An import takes exactly one of these queries, and no `#` fragment
-/// (a leading `#`, a package import like `#internal/x.txt?raw`, is fine);
-/// anything else is an error. For TypeScript, declare them once, e.g. in a `queries.d.ts`:
-///
-/// ```ts
-/// declare module "*?raw" { const source: string; export default source; }
-/// declare module "*?url" { const url: string; export default url; }
-/// declare module "*?inline" { const url: string; export default url; }
-/// declare module "*?worker" {
-///   const W: new (options?: WorkerOptions) => Worker; export default W;
-/// }
-/// declare module "*?worker&url" { const url: string; export default url; }
-/// ```
-///
-/// A web worker is a script of its own, bundled as an extra entry of the
-/// same build (sharing chunks with the rest of it):
-///
-/// - `import W from "./worker.ts?worker"`: a function that starts it,
-///   `new W()` (or `W()`) being `new Worker(url, {type: "module"})` (other
-///   `Worker` options can be passed: `new W({name: "w"})`).
-/// - `import url from "./worker.ts?worker&url"`: just its URL (the only
-///   combination of queries allowed).
-/// - `new Worker(new URL("./worker.ts", import.meta.url), { type: "module" })`
-///   (or `new SharedWorker(..)`), with a string literal path and the
-///   `type: "module"` option written out (the worker is bundled as a
-///   module; without it, it's an error): the URL is rewritten to the
-///   worker's file, relative to the script.
-///
-/// `?worker` URLs are twyla URLs, root-absolute with the `base_url`, like
-/// `?url`'s: they work from wherever the importing code runs, an inlined
-/// (`.read()`) script included. A `new URL` worker's URL is relative to
-/// the script, so a script that starts one can't be inlined. The worker's
-/// files are emitted along with every entry whose code (after
-/// tree-shaking) starts it, directly or from a chunk it imports (like a
-/// dynamic import: never in `.preload()`), and with an inlined entry too.
-/// A worker needs a file of its own, so it takes code splitting: with
-/// `split: false` or `format: "iife"`, it's an error.
-///
-/// Any other `new URL("<path>", import.meta.url)` with a string literal
-/// path is an error (a script included: a download link isn't a worker):
-/// the URL would resolve next to the bundled script in `assets/`, where
-/// the file isn't. Import its URL with `?url` instead. A `new URL` of
-/// anything but a string literal, or of a URL with a scheme (or
-/// `//host/…`), is left as written, and so is `import.meta.url`.
-///
-/// Stylesheets are better loaded with `asset.sass` (or `asset.file`) and
-/// linked from the page.
-///
-/// With code splitting (the default for `"esm"`), every `asset.js` in the
-/// site with identical options (all fields but `path`) is bundled together,
-/// in one build, whichever pages they're on: a module two entries import
-/// becomes one shared chunk, emitted once, so a browser that loaded it for
-/// one page has it cached for the next. (The exception: entries governed
-/// by different `tsconfig.json` files are bundled separately, since one
-/// tsconfig applies to a whole bundle, and share no chunks.) Modules loaded
-/// with dynamic `import()` become chunks too. The chunks are separate files
-/// next to the entry, emitted along with it. Use
-/// #link("#asset-js-preload")[`.preload()`] to list the chunks the entry
-/// needs right away (which includes any it shares with other entries):
-///
-/// ```typ
+/// ```example
 /// #let app = asset.js(
 ///   "/scripts/main.tsx",
 ///   define: (SITE: (debug: false)),
-///   modules: ("virtual:posts": posts),
+///   modules: ("virtual:site": (title: "My Blog")),
 /// )
+///
 /// #context {
-///   for u in app.preload() { html.link(rel: "modulepreload", href: u) }
+///   for href in app.preload() {
+///     html.link(rel: "modulepreload", href: href)
+///   }
 ///   html.script(type: "module", src: app.url())
 /// }
 /// ```
-///
-/// `.read()` inlines the entry's code (for an inline `<script>`) only when it
-/// has no chunks: an inline script can't resolve their relative URLs. Use
-/// `split: false` to bundle everything into one file first (an entry with
-/// code splitting can gain shared chunks when another page adds an entry
-/// that imports the same modules).
-///
-/// Unlike the other asset types, `asset.js` has no `output` field: rolldown
-/// names the entry and its chunks (`main-<hash>.js`) and the entry imports
-/// its chunks by those relative names, so it can't be moved elsewhere. All
-/// the files land flat in `assets/`.
-///
-/// Like every bundler targeting browsers, `process.env.NODE_ENV` is replaced
-/// on the `"browser"` platform: with `"production"` when `minify` is on and
-/// `"development"` when it's off (libraries like Preact and React key their
-/// debug code off it). Override it with
-/// `define: ("process.env.NODE_ENV": "production")`. Other platforms leave
-/// it alone.
-///
-/// `import.meta.env.BASE_URL` is replaced with the prefix of every twyla
-/// URL, with a trailing slash: the `base_url` (`"https://example.com/blog/"`),
-/// or `"/"` without one. `define` overrides it. Twyla sets no other
-/// `import.meta.env` value: there's no `MODE`, `DEV` or `PROD`, since twyla
-/// has no development mode (`twyla serve` serves exactly what
-/// `twyla build` writes). Code written for Vite that reads them can be
-/// given them with `define`, and dead branches on them are removed:
-///
-/// ```typ
-/// #asset.js("/main.ts", define: (
-///   "import.meta.env": (MODE: "production", DEV: false, PROD: true),
-/// ))
-/// ```
-///
-/// In an `"iife"` script, which has no `import.meta`, any other
-/// `import.meta` (`import.meta.url`, an `import.meta.env` value `define`
-/// doesn't set) is an error.
 #[elem(scope, name = "js")]
 pub struct JsAsset {
-    /// The entry module (`.js`, `.mjs`, `.ts`, `.tsx`, `.jsx`, …), relative to
-    /// the calling file. Must be a path, not bytes: imports resolve relative
-    /// to the entry's location.
+    /// Path to the entry module (`.js`, `.mjs`, `.ts`, `.tsx`, `.jsx`, …),
+    /// resolved relative to the calling file or from the project root with a
+    /// leading `/`. Must be a project file path; `bytes` and package paths are
+    /// rejected because imports resolve relative to the entry's location.
     #[required]
     pub path: AssetInput,
 
-    /// Minify the output (whitespace, names, dead code). Part of the asset
-    /// key, so the minified and expanded builds of one entry resolve to
-    /// distinct assets.
+    /// Minify whitespace, identifiers, and dead code. Part of the asset key, so
+    /// minified and unminified builds of an entry are distinct assets.
     #[default(true)]
     pub minify: bool,
 
-    /// Emit a sourcemap (`<chunk>.sm.js.map`) next to every emitted JS file,
-    /// referenced from it by a `//# sourceMappingURL` comment. (Files built
-    /// with sourcemaps are named `<name>-<hash>.sm.js`, apart from the plain
-    /// build's.) `.read()` drops the comment.
+    /// Emit a `<chunk>.sm.js.map` sourcemap beside every emitted JS file,
+    /// linked by a `//# sourceMappingURL` comment (and naming files
+    /// `<name>-<hash>.sm.js` so sourcemap builds stay separate from plain
+    /// builds). `.read()` strips the directive because no map file is emitted.
     #[default(false)]
     pub sourcemap: bool,
 
-    /// The oldest JavaScript version to support, e.g. `"es2020"`: newer
-    /// syntax is lowered to it. `{none}` leaves syntax as written.
+    /// Oldest JavaScript version to target (e.g. `"es2020"`), lowering newer
+    /// syntax as needed. `none` (default) leaves syntax as written.
     pub target: Option<EcoString>,
 
-    /// The output format: `"esm"` (an ES module, for
-    /// `<script type="module">`) or `"iife"` (a classic script wrapped in a
-    /// function, for a plain `<script>`; it can't load chunks, so it implies
-    /// `split: false`, and the entry's exports aren't reachable from outside).
+    /// Output script format:
+    ///
+    /// - `"esm"` (default): ES module for `<script type="module">`.
+    /// - `"iife"`: classic script wrapped in an immediately-invoked function
+    ///   for a plain `<script>` tag. Implies `split: false`; entry exports are
+    ///   not exposed globally.
     #[default(Format::Esm)]
     pub format: Format,
 
-    /// Code splitting. When on, the entry is bundled together with every
-    /// other `asset.js` with the same options, and every dynamic `import()`
-    /// and every module shared between entries or chunks becomes its own
-    /// chunk file, emitted with the entry. When off, the entry is bundled on
-    /// its own, and everything — dynamic imports included — is inlined into
-    /// the one entry file. `{auto}` means on for `"esm"` and off
-    /// for `"iife"`; `split: true` with `format: "iife"` is an error.
+    /// Controls code splitting. When enabled, entries sharing the same options
+    /// are bundled together and shared or dynamically imported modules become
+    /// separate chunks. When disabled, each entry is bundled into a single
+    /// self-contained file.
+    ///
+    /// `auto` (default) enables splitting for `"esm"` and disables it for
+    /// `"iife"`. Passing `split: true` with `format: "iife"` is an error.
     pub split: Smart<bool>,
 
-    /// The platform to bundle for: `"browser"`, `"node"` or `"neutral"`.
-    /// Decides which `package.json` conditions and fields are used to
-    /// resolve packages (`browser`/`module`/`main` for the browser, none
-    /// but `exports` for neutral) and whether `process.env.NODE_ENV` is
-    /// replaced.
+    /// Target runtime environment: `"browser"` (default), `"node"`, or
+    /// `"neutral"`. Controls `package.json` resolution fields/conditions
+    /// (`browser`/`module`/`main` for `"browser"`; `exports` only for
+    /// `"neutral"`), Node built-in externals, and `process.env.NODE_ENV`
+    /// replacement.
     #[default(Platform::Browser)]
     pub platform: Platform,
 
-    /// Import specifiers to leave as imports in the output instead of
-    /// bundling, e.g. a package loaded from an import map at runtime. Any
-    /// other import that can't be resolved is an error. Some imports are
-    /// always left alone without being listed: `http://`, `https://` and
-    /// `//` URLs (a CDN), and on the `"node"` platform Node's builtin modules
-    /// (`fs`, `node:path`, …).
+    /// Array of import specifiers to leave external instead of bundling (for
+    /// example packages supplied by an import map). `http://`, `https://`, and
+    /// `//` URLs, as well as Node built-ins on `platform: "node"`, are always
+    /// treated as external automatically.
     pub external: Vec<EcoString>,
 
-    /// Global identifiers to replace with constants at build time. A nested
-    /// dictionary defines each leaf by its dotted path —
-    /// `(SITE: (debug: false))` replaces `SITE.debug` with `false` — so
-    /// branches on it are removed by minification. Leaves are encoded as
-    /// JSON: strings become string literals, arrays array literals.
+    /// Compile-time constant replacements. Nested dictionaries flatten to
+    /// dotted paths: `(SITE: (debug: false))` replaces `SITE.debug` with
+    /// `false` so minification eliminates dead branches. Leaf values are
+    /// JSON-encoded.
     pub define: Dict,
 
-    /// Virtual modules: each key is an import specifier, and importing it
-    /// gives the value, as a JSON module. Passes typst data to scripts:
-    /// `modules: ("virtual:posts": posts)` makes
-    /// `import posts from "virtual:posts"` work.
+    /// Virtual JSON modules passed from Typst into JavaScript. Each key is an
+    /// import specifier and each value is JSON-encoded:
+    /// `modules: ("virtual:posts": posts)` enables
+    /// `import posts from "virtual:posts"`.
     pub modules: Dict,
 
-    /// Globals to supply by import: each key is a global name the code uses
-    /// freely, and the value is the module to import it from — a specifier
-    /// string (its default export) or a `(specifier, export)` array. An
-    /// import is added only to modules that use the name. Specifiers are
-    /// JavaScript ones, resolved like an import written in the module that
-    /// uses the global: a package name, a `virtual:` module, a path
-    /// relative to that module, or a `/…` path, relative to the project
-    /// root.
+    /// Shims global identifiers by automatically inserting imports into modules
+    /// that reference them. Each value is either a module specifier string (for
+    /// its default export) or a `(specifier, export)` two-element array.
+    /// Specifiers resolve like imports in the consuming module (package name,
+    /// `virtual:` module, relative path, or project-root `/...` path).
     pub inject: Dict,
 }
 
 #[scope]
 impl JsAsset {
-    /// The resolved URL of the entry file. Its chunks are emitted with it.
+    /// Returns the public URL of the bundled entry file and marks the entry
+    /// (plus its chunks, `?url` files, workers, and sourcemaps) for emission.
     #[func(contextual)]
     fn url(
         engine: &mut ::typst_library::engine::Engine,
@@ -257,19 +142,21 @@ impl JsAsset {
         ))
     }
 
-    /// The entry file's code, to inline in a `<script>` instead of linking
-    /// it. Errors if the entry imports chunks, since an inline script can't
-    /// resolve their relative URLs: use `.url()`, or `split: false` to
-    /// bundle everything into the one file. With `sourcemap: true`, the
-    /// `sourceMappingURL` comment is removed: nothing is emitted for a
-    /// `.read()`, so it would point at a missing file.
+    /// Returns the bundled entry code for inlining inside a `<script>` element.
+    ///
+    /// Errors if the entry imports separate chunks or starts a `new URL(..)`
+    /// worker, because an inline script cannot resolve their relative URLs.
+    /// Link with `.url()` or set `split: false` instead. `?url` files and
+    /// `?worker` workers use root-absolute URLs and still work (and are emitted
+    /// alongside the page). When `sourcemap: true`, the trailing
+    /// `//# sourceMappingURL` comment is stripped.
     #[func(contextual)]
     fn read(
         engine: &mut ::typst_library::engine::Engine,
         context: ::comemo::Tracked<::typst_library::foundations::Context>,
         this: Content,
-        /// The encoding to read the asset with. If `{none}`, returns raw
-        /// bytes; otherwise the bytes are decoded as UTF-8 into a string.
+        /// How to decode the bundled code: `"utf8"` (default) returns a `str`;
+        /// `none` returns raw `bytes`.
         #[named]
         #[default(Some(Encoding::Utf8))]
         encoding: Option<Encoding>,
@@ -324,12 +211,13 @@ impl JsAsset {
         decode(bytes, encoding)
     }
 
-    /// The URLs of the chunks the entry imports statically, directly or
-    /// through other chunks — for `<link rel="modulepreload">`, so the
-    /// browser fetches them in parallel with the entry instead of
-    /// discovering them one import at a time. Excludes the entry itself and
-    /// chunks only reached through a dynamic `import()`. Marks the entry
-    /// (and so its chunks) for emission, like `.url()`.
+    /// Returns an array of public URLs for every chunk the entry statically
+    /// imports (directly or transitively), for `<link rel="modulepreload">`
+    /// tags so the browser fetches chunks in parallel with the entry.
+    ///
+    /// Requires `#context`. Excludes the entry itself, dynamic `import()`
+    /// chunks, and workers. Marks the entry and its chunks for emission just
+    /// like `.url()`.
     #[func(contextual)]
     fn preload(
         engine: &mut ::typst_library::engine::Engine,

@@ -10,24 +10,37 @@ use typst::loading::Readable;
 use typst::syntax::Spanned;
 use typst_html::RawHtmlElem;
 
-/// Splice a string of raw HTML into the output verbatim.
+/// Splices raw HTML verbatim into the serialized output without escaping.
 ///
-/// Emits a first-class [`RawHtmlElem`] (`HtmlNode::Raw`), so the payload is
-/// opaque to text show rules, case transforms, and HTML escaping and is written
-/// directly into the serialized HTML output. (Element-level show rules such as
-/// `#show <label>` still apply to the element itself, and `plain-text(..)` on
-/// it returns an empty string.)
+/// Unlike ordinary text, the payload is opaque to text show rules, case
+/// transforms, and HTML entity escaping. Element-level show rules such as
+/// `#show <label>` still apply to the element itself, and
+/// #link(<plain-text>)[`plain-text()`] returns `""` for it.
 ///
-/// `raw-html` has neutral paragraph-grouping semantics: at the top level it
-/// lands bare without a `<p>` wrapper; wrap in `box(raw-html(..))` or place
-/// inside an explicit `html.p[..]` to keep it inline in prose. Callers are
-/// responsible for valid HTML and avoiding ID collisions inside the raw markup.
-/// Raw-text HTML elements (`html.script`, `html.style`, etc.) take plain text
-/// strings rather than `raw-html`.
+/// `raw-html` has neutral paragraph-grouping semantics:
+///
+/// - At block level (standalone or between paragraphs), it emits bare without a
+///   `<p>` wrapper.
+/// - To keep it inline inside a paragraph, wrap it in `box(raw-html(..))` or
+///   place it inside an explicit `html.p[..]`.
+/// - Raw-text HTML elements (`html.script`, `html.style`) take plain string
+///   children directly rather than `raw-html`.
+///
+/// Callers are responsible for producing valid HTML and avoiding duplicate
+/// element IDs.
+///
+/// ```example
+/// // Inline an SVG asset verbatim at block level:
+/// #context raw-html(asset.svg("icon.svg").read())
+///
+/// // Keep raw markup inline inside prose:
+/// Press #box(raw-html("<kbd>Ctrl</kbd>")) to continue.
+/// ```
 #[func]
 pub fn raw_html(
-    /// The raw HTML markup to emit unescaped — a string, or bytes (e.g. from
-    /// `asset.file("icon.svg").read(encoding: none)`) decoded as UTF-8.
+    /// Unescaped HTML markup as a `str`, or UTF-8 `bytes` (for example from
+    /// `asset.file("icon.svg").read(encoding: none)`). Invalid UTF-8 bytes
+    /// raise a compile error.
     html: Spanned<Readable>,
 ) -> SourceResult<Content> {
     let markup: EcoString = match html.v {
@@ -41,12 +54,20 @@ pub fn raw_html(
     Ok(RawHtmlElem::new(markup).pack())
 }
 
-/// The plain text of some content — the same flattening typst uses to derive
-/// the document `<title>` from `document(title: …)`. Useful for slugs, alt
-/// text, and other places that need a string from rich content.
+/// Flattens Typst content into a plain string.
+///
+/// Uses the same text extraction Typst applies to derive `<title>` text,
+/// stripping formatting and returning `""` for #link(<raw-html>)[`raw-html`].
+/// Useful anywhere HTML attributes need plain text, such as
+/// `<meta name="description">`, `alt` text, or URL slugs.
+///
+/// ```example
+/// #let desc = [A _short_ guide to *Twyla*.]
+/// #html.meta(name: "description", content: plain-text(desc))
+/// ```
 #[func]
 pub fn plain_text(
-    /// The content to flatten to plain text.
+    /// The content value to flatten to plain text.
     content: Content,
 ) -> Str {
     content.plain_text().into()

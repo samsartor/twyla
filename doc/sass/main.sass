@@ -120,7 +120,20 @@ code, pre, .type, .signature, .param-name, .param-default
 
 .toc-title
   font-weight: 700
-  margin-bottom: 0.6rem
+  margin-bottom: 0.75rem
+
+.toc-group
+  margin-top: 1.05rem
+  &:first-of-type
+    margin-top: 0.25rem
+
+.toc-group-title
+  font-size: 0.72rem
+  font-weight: 700
+  text-transform: uppercase
+  letter-spacing: 0.08em
+  color: var(--muted)
+  margin-bottom: 0.35rem
 
 .toc ul
   list-style: none
@@ -138,6 +151,15 @@ code, pre, .type, .signature, .param-name, .param-default
 .toc a
   color: var(--muted)
   text-decoration: none
+  &:hover
+    color: var(--accent)
+
+.toc a.toc-active
+  color: var(--accent)
+  font-weight: 700
+
+.toc-title a
+  color: var(--fg)
   &:hover
     color: var(--accent)
 
@@ -757,6 +779,11 @@ pre.specimen-code
   box-shadow: .6rem .6rem 0 color-mix(in srgb, var(--border) 78%, transparent)
   overflow: hidden
 
+.journey-workspace.no-preview
+  grid-template-columns: minmax(0, 1fr)
+  .journey-source-sep
+    width: 100%
+
 .journey-source, .journey-result
   min-width: 0
 
@@ -909,6 +936,14 @@ pre.specimen-code
   font-size: .94em
   font-weight: 650
 
+.prose .ref-badges
+  display: inline-flex
+  align-items: center
+  gap: .35rem
+  font-family: 'Iosevka Web', ui-monospace, monospace
+  font-weight: 500
+  letter-spacing: 0
+
 .prose h3.ref-item
   margin-top: 3.55rem
   font-size: 1.3rem
@@ -924,6 +959,86 @@ pre.specimen-code
 
 .prose h2.ref-item
   font-size: 1.7rem
+
+// ── Reference landing cards & prev/next pager ──────────────────────────────
+
+.ref-cards
+  display: grid
+  grid-template-columns: repeat(2, minmax(0, 1fr))
+  gap: .95rem
+  margin: 1.1rem 0 2rem
+
+.prose a.ref-card
+  display: block
+  padding: 1rem 1.15rem
+  border: 1px solid var(--border)
+  border-radius: .45rem
+  background: var(--panel)
+  color: var(--fg)
+  text-decoration: none
+  transition: border-color .15s ease, transform .15s ease
+  &:hover
+    border-color: var(--accent)
+    transform: translateY(-1px)
+    text-decoration: none
+
+.ref-card-title
+  font-weight: 700
+  font-size: 1.02rem
+  color: var(--fg)
+
+.ref-card-summary
+  margin-top: .3rem
+  font-size: .88rem
+  line-height: 1.5
+  color: var(--muted)
+
+.ref-pager
+  display: flex
+  justify-content: space-between
+  gap: 1rem
+  margin-top: 3.5rem
+  padding-top: 1.5rem
+  border-top: 1px solid var(--border)
+
+.prose a.ref-pager-link
+  display: flex
+  flex-direction: column
+  gap: .2rem
+  padding: .75rem 1rem
+  border: 1px solid var(--border)
+  border-radius: .45rem
+  background: var(--panel)
+  color: var(--fg)
+  text-decoration: none
+  min-width: 11rem
+  &:hover
+    border-color: var(--accent)
+    text-decoration: none
+
+.ref-pager-next
+  margin-left: auto
+  text-align: right
+
+.ref-pager-label
+  font-family: 'Iosevka Web', ui-monospace, monospace
+  font-size: .72rem
+  text-transform: uppercase
+  letter-spacing: .06em
+  color: var(--muted)
+
+.ref-pager-title
+  font-weight: 700
+  color: var(--fg)
+
+@media (max-width: 48rem)
+  .ref-cards
+    grid-template-columns: 1fr
+  .ref-pager
+    flex-direction: column
+  .ref-pager-next
+    margin-left: 0
+    text-align: left
 
 @media (max-width: 48rem)
   .journey-workspace

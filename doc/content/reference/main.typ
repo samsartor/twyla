@@ -1,39 +1,32 @@
-#import template: page-shell, reference-toc, reference-body
+#import template: page-heading, reference-cards
 #set document(
   title: "Reference",
-  description: "The functions and types Twyla adds to Typst's standard library.",
+  description: "Overview of Twyla's architecture, concepts, API extensions, and CLI.",
+  kind: "reference",
 )
 
-// Auto-generated reference. Each item below is reflected out of the binary via
-// `twyla-reflect.describe` (see src/reflect.rs) — its name, the baked `///`
-// docs, parameters, and return type. The rendering (sidebar, signature, type
-// pills, parameter list) lives in `/templates/components.typ`. Requires the
-// `--reflect` opt-in, otherwise `twyla-reflect` is not in scope.
+#page-heading("Reference", "how-twyla-works")
 
-// (binding name, reflected value) pairs — the name drives the section heading
-// and anchor, since modules (e.g. `asset`) carry no reflected name.
-//
-// Every asset type exposes the same two contextual methods (`.url()`/`.read()`),
-// so `render-item` promotes them to the head of the `asset` section and renders
-// each type with only the methods of its own (e.g. `asset.js`'s `.preload()`),
-// rather than repeating them under every type — see the `asset` handling in
-// `/templates/components.typ`.
-#let items = (
-  ("document", document),
-  ("documents", documents),
-  ("asset", asset),
-  ("raw-html", raw-html),
-  ("plain-text", plain-text),
-  ("sys.twyla-version", sys.twyla-version, [
-    The version of Twyla currently compiling the document, as a `version` value. The
-    field can be used to detect if Twyla is being used:
-    ```example
-    #if "twyla-version" in dictionary(sys) [ Hello from Twyla ] else [ Hello from Typst ]
-    ```
-  ]),
-)
+Twyla compiles an entire static website as a single Typst bundle. Because every
+page shares one compilation, pages can query other pages' metadata with
+#link(<documents>)[`documents()`], link across pages and headings, or even
+generate additional pages inside `#context` loops.
 
-#page-shell(
-  sidebar: reference-toc(items),
-  reference-body(items),
-)
+Each `.typ` file under `content/` becomes a page configured in code with
+`#set document(..)`. Pages emit HTML through Typst's standard
+#link("https://typst.app/docs/reference/html")[`html`] module, with
+#link(<raw-html>)[`raw-html`] and #link(<plain-text>)[`plain-text`] available
+when you need literal markup or stripped text. Shared layouts and components
+live in ordinary Typst files under `templates/`.
+
+Non-HTML resources (images, SVGs, Sass/SCSS, JS/TS bundles, standalone Typst
+outputs such as PDFs or diagrams, and verbatim files) go through the
+#link(<asset>)[`asset`] module. Assets are content-addressed, built in parallel,
+cached on disk, and resolved contextually to fingerprinted URLs or inlined
+bytes.
+
+During development, `twyla serve` tracks every Typst source, asset dependency,
+and content directory for incremental live reload. `twyla build` writes the
+same static site to `public/`.
+
+#reference-cards()

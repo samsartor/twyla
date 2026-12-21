@@ -8,44 +8,63 @@ use typst_library::loading::Encoding;
 
 pub(crate) use twyla_asset_typst::{Format, TypstInput, TypstSource, TypstSpec, build};
 
-/// Compile a typst document (content or a project `.typ` file) to a
-/// fingerprinted asset.
+/// Compiles a Typst file or inline `content` value into a standalone SVG, PNG,
+/// PDF, or HTML asset.
 ///
-/// `format` (default `svg`) and `ppi` are settable, so
-/// `#set asset.typst(format: "pdf")` configures a whole scope.
+/// Sub-documents compile in-process against *stock Typst* (without Twyla's
+/// `document`, `asset`, or `raw-html` builtins), while still sharing project
+/// imports, `@preview`/`@local` packages, fonts, and hot-reload dependency
+/// tracking. Keeping sub-documents self-contained ensures their output is a
+/// pure function of their inputs. When you want to emit an HTML page that uses
+/// Twyla builtins or templates, use an inline #link(<document>)[`document(..)`]
+/// instead.
 ///
-/// ```typ
-/// #context html.elem("a", attrs: (
-///   href: asset.typst("/resume/cv.typ", format: "pdf").url(),
-/// ))[Download my CV]
+/// Multi-page documents merge vertically with zero gap for `"svg"` and `"png"`,
+/// and produce standard multi-page output for `"pdf"`. All optional fields are
+/// settable with `#set asset.typst(..)`.
+///
+/// ```example
+/// // Compile a project .typ file to a downloadable PDF:
+/// #context html.a(
+///   href: asset.typst("_diagram.typ", format: "pdf").url(),
+/// )[Download PDF]
+///
+/// // Render inline Typst content as an SVG and splice it verbatim:
+/// #context raw-html(asset.typst([
+///   #set page(width: auto, height: auto, margin: 2mm)
+///   #circle(radius: 10pt, fill: blue)
+/// ], format: "svg", minify: true).read())
 /// ```
 #[elem(scope, name = "typst")]
 pub struct TypstAsset {
-    /// The document to compile: an inline `content` value, or a path string to
-    /// a project `.typ` file (resolved relative to the calling file).
+    /// Document to compile: a path string/value pointing to a project `.typ`
+    /// file (leading `/` from the project root, otherwise relative to the
+    /// calling file), or an inline `content` value. Strings are always treated
+    /// as file paths rather than text content; wrap inline markup in `[..]`.
     #[required]
     pub source: TypstSource,
 
-    /// Output format: `"svg"` (the default), `"png"`, `"pdf"`, or `"html"`.
-    /// `svg`/`png`/`pdf` lay the document out as pages; `html` compiles it the
-    /// same way the site's pages are compiled.
+    /// Output format: `"svg"` (default), `"png"`, `"pdf"`, or `"html"`.
+    /// `"svg"`, `"png"`, and `"pdf"` compile with Typst's paged target;
+    /// `"html"` compiles with Typst's stock HTML target.
     #[default(Format::Svg)]
     pub format: Format,
 
-    /// Pixels per inch for the `png` format. Ignored by the other formats (and
-    /// excluded from the cache key for them, so it never fragments their
-    /// output).
+    /// Resolution in pixels per inch for `format: "png"`. Ignored (and excluded
+    /// from the cache key) for other formats.
     #[default(144)]
     pub ppi: i64,
 
-    /// Minify `svg` output with svgm (best-effort — unparsable output warns
-    /// and passes through). Ignored by the other formats (and excluded from
-    /// their cache key). Off by default so raw compiles stay byte-identical to
+    /// Minify `format: "svg"` output with `svgm` (best-effort; unparsable
+    /// output warns and passes through). Ignored (and excluded from the cache
+    /// key) for other formats. Off by default so output stays byte-identical to
     /// `typst compile`.
     #[default(false)]
     pub minify: bool,
 
-    /// Bundle-relative output path policy.
+    /// Output path policy: `auto`, an explicit bundle path, or a
+    /// `(hash, ext, stem) => str` function. See
+    /// #link(<asset-output>)[Output paths].
     #[default(OutputReq::Auto)]
     pub output: OutputReq,
 }

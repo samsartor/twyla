@@ -37,7 +37,20 @@ macro_rules! asset_methods {
     ($this:ty, $spec:path, $output:path, $default_encoding:expr, extra { $($extra:item)* }) => {
         #[scope]
         impl $this {
-            /// The resolved, fingerprinted URL of this asset.
+            /// Resolves the asset's public URL and marks the built asset for
+            /// emission.
+            ///
+            /// Requires `#context`. The returned URL reflects the asset's
+            /// #link(<asset-output>)[`output`] policy (defaulting to a
+            /// content-fingerprinted path under `/assets/`) and includes
+            /// `--base-url` when configured.
+            ///
+            /// ```example
+            /// #context html.link(
+            ///   rel: "stylesheet",
+            ///   href: asset.sass("/sass/main.sass").url(),
+            /// )
+            /// ```
             #[func(contextual)]
             fn url(
                 engine: &mut ::typst_library::engine::Engine,
@@ -56,16 +69,32 @@ macro_rules! asset_methods {
                 ))
             }
 
-            /// This asset's bytes, to inline instead of link.
-            /// Returns a UTF-8 `str` by default, raw `bytes` with
-            /// `encoding: none`, same as #link("https://typst.app/docs/reference/data-loading/read")[read].
+            /// Returns the built asset's contents directly, for inlining
+            /// instead of linking to a separate file.
+            ///
+            /// Requires `#context`. Calling `.read()` alone does _not_ emit a
+            /// file into the output directory unless `.url()` or a bare
+            /// `#asset.*(..)` element also requests emission.
+            ///
+            /// Text-oriented assets (`asset.file`, `asset.sass`, `asset.svg`,
+            /// `asset.typst`, `asset.js`) default to `encoding: "utf8"` and
+            /// return a `str`. Binary assets (`asset.image`, `asset.raw`)
+            /// default to `encoding: none` and return raw `bytes`. Mirrors
+            /// Typst's built-in
+            /// #link("https://typst.app/docs/reference/data-loading/read")[`read`].
+            ///
+            /// ```example
+            /// // Inline compiled CSS into a <style> tag:
+            /// #context html.style(asset.sass("/sass/main.sass").read())
+            /// ```
             #[func(contextual)]
             fn read(
                 engine: &mut ::typst_library::engine::Engine,
                 context: ::comemo::Tracked<::typst_library::foundations::Context>,
                 this: ::typst_library::foundations::Content,
-                /// The encoding to read the asset with. If `{none}`, returns raw
-                /// bytes; otherwise the bytes are decoded as UTF-8 into a string.
+                /// How to decode the built bytes: `"utf8"` returns a `str`;
+                /// `none` returns raw `bytes`. Defaults to `"utf8"` for text
+                /// assets and `none` for `asset.image` and `asset.raw`.
                 #[named]
                 #[default($default_encoding)]
                 encoding: Option<::typst_library::loading::Encoding>,
@@ -494,15 +523,15 @@ impl ResolvedAsset {
     }
 }
 
-/// Build the `asset` module (`asset.file`, `asset.sass`, …) for the global
+/// Build the `asset` module (`asset.file`, `asset.raw`, …) for the global
 /// scope. Each name binds an *element* so `#set asset.sass(..)` works.
 pub(crate) fn module() -> Module {
     let mut scope = Scope::new();
     scope.define_elem::<file::FileAsset>();
-    scope.define_elem::<sass::SassAsset>();
-    scope.define_elem::<svg::SvgAsset>();
-    scope.define_elem::<image::ImageAsset>();
     scope.define_elem::<raw::RawAsset>();
+    scope.define_elem::<image::ImageAsset>();
+    scope.define_elem::<svg::SvgAsset>();
+    scope.define_elem::<sass::SassAsset>();
     scope.define_elem::<typst_doc::TypstAsset>();
     scope.define_elem::<js::JsAsset>();
     Module::new("asset", scope)

@@ -7,44 +7,63 @@ use typst_library::loading::Encoding;
 
 pub(crate) use twyla_asset_svg::{SvgId, SvgSpec, build};
 
-/// Minify an SVG asset and optionally set an `id` on its root element.
+/// Minifies an SVG asset and optionally injects a root `id` attribute for
+/// cross-document `<use>` references.
 ///
-/// ```typ
+/// Minification uses `svgm` (a Rust SVGO port) and is best-effort when
+/// `id: none` (unparsable input warns and passes through verbatim); requesting
+/// an `id` requires valid SVG and errors on parse failure. All optional fields
+/// are settable with `#set asset.svg(..)`, which also applies to plain
+/// `#image(..)` calls for SVG files.
+///
+/// ```example
+/// // Reference an external SVG sprite via <use href="url#id">:
 /// #context {
 ///   let icon = asset.svg("icon.svg", id: auto)
-///   raw-html("<use href=\"" + icon.url() + "#" + icon.elem-id() + "\"/>")
+///   raw-html(
+///     "<svg><use href=\"" + icon.url() + "#" + icon.elem-id() + "\"/></svg>"
+///   )
 /// }
 /// ```
 #[elem(scope, name = "svg")]
 pub struct SvgAsset {
-    /// A source SVG path (relative to the calling file), or SVG data as bytes.
+    /// Source SVG: a project path (leading `/` from the project root, otherwise
+    /// relative to the calling file), or UTF-8 SVG `bytes`.
     #[required]
     pub path: AssetInput,
 
-    /// Minify the output with svgm's default pass set (an svgo port). Part of
-    /// the asset key, so minified and verbatim builds of one file are distinct
-    /// assets. A source svgm can't parse passes through verbatim with a
-    /// warning.
+    /// Minify the SVG with `svgm`'s default optimization passes. Part of the
+    /// asset key, so minified and unminified builds of the same file are
+    /// distinct assets.
     #[default(true)]
     pub minify: bool,
 
-    /// An `id` attribute for the root `<svg>` element, so `<use href="…#id">`
-    /// can reference the whole graphic cross-document. `{none}` (the default)
-    /// leaves the root untouched; `{auto}` derives a stable id from the source
-    /// content hash; a string is used verbatim. Read the resolved id back with
-    /// #link("#elem-id")[`.elem-id()`].
+    /// Sets or replaces the `id` attribute on the root `<svg>` element so
+    /// `<use href="url#id">` can target the graphic across documents.
+    ///
+    /// - `none` (default): leaves the root `<svg>` untouched.
+    /// - `auto`: derives a stable `svg-<hash>` ID from the source bytes.
+    /// - A string: uses that literal ID.
+    ///
+    /// Read the resolved ID back with
+    /// #link(<asset-svg-elem-id>)[`.elem-id()`].
     #[default(SvgId::None)]
     pub id: SvgId,
 
-    /// Bundle-relative output path policy.
+    /// Output path policy: `auto`, an explicit bundle path, or a
+    /// `(hash, ext, stem) => str` function. See
+    /// #link(<asset-output>)[Output paths].
     #[default(OutputReq::Auto)]
     pub output: OutputReq,
 }
 
 asset_methods!(SvgAsset, spec, output, Some(Encoding::Utf8), extra {
-    /// The `id` injected on the root `<svg>` element — for building
-    /// `<use href="url#id">` references. Errors when the asset was declared
-    /// with `id: none`. Contextual — call it inside `#context`.
+    /// Returns the `id` injected on the root `<svg>` element, for constructing
+    /// `<use href="url#id">` references.
+    ///
+    /// Requires `#context`. Raises an error if the asset was declared with
+    /// `id: none`. Calling `.elem-id()` alone does not force file emission
+    /// (pair it with `.url()` to emit the SVG).
     #[func(contextual)]
     fn elem_id(
         engine: &mut ::typst_library::engine::Engine,

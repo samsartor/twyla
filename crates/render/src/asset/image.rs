@@ -9,66 +9,84 @@ use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 pub(crate) use twyla_asset_image::OutputFormat;
 pub(crate) use twyla_asset_image::{Filter, Fit, Format, ImageSpec, build};
 
-/// Pulls in an image file as an asset.
+/// Decodes, resizes, and transcodes raster images, or rasterizes SVG and PDF
+/// sources, into fingerprinted image assets.
 ///
-/// ```typ
-/// #context html.elem("img", attrs: (
-///   src: asset.image("photo.jpg", width: 600, format: "webp").url(),
-/// ))
+/// By default (`format: auto`, no `width`/`height`), raster images keep their
+/// original dimensions and detected format. SVG and PDF sources (a PDF's first
+/// page) are rasterized directly at the target pixel size and therefore require
+/// an explicit raster `format` and at least one of `width` or `height`
+/// (`filter` is ignored).
+///
+/// All optional fields are settable with `#set asset.image(..)`, which also
+/// applies to plain `#image(..)` calls for raster images. `.read()` defaults to
+/// `encoding: none` (raw `bytes`).
+///
+/// ```example
+/// #context html.img(
+///   src: asset.image("audrey.jpg", width: 600, format: "webp", quality: 80).url(),
+///   alt: "Portrait",
+/// )
+///
+/// // Rasterize an SVG diagram to a 800px-wide PNG:
+/// #context html.img(
+///   src: asset.image("icon.svg", width: 800, format: "png").url(),
+///   alt: "Diagram",
+/// )
 /// ```
-///
-/// By default, the image file is copied verbatim (same as #link("#file")[file]).
-/// If `format` is provided, the image will be transcoded. If `width`/`height` are
-/// provided, the image will be resized.
-///
-/// An SVG or PDF source is rasterized (a PDF's first page), which requires an
-/// explicit `format` and at least one of `width`/`height`:
-/// `asset.image("diagram.svg", width: 800, format: "png")`.
-///
-/// All parameters are settable, so `#set asset.image(format: "webp")` applies to
-/// any image asset in the scope.
 #[elem(scope, name = "image")]
 pub struct ImageAsset {
-    /// A source image path (relative to the calling file), or image data as
-    /// bytes.
+    /// Source image: a project path (leading `/` from the project root,
+    /// otherwise relative to the calling file), or raw image `bytes`.
     #[required]
     pub path: AssetInput,
 
-    /// Target width in pixels. With only one of `width`/`height` set the other
-    /// is computed to preserve the aspect ratio; with neither, the image is not
-    /// resized.
+    /// Target width in pixels (positive integer). When only one of `width` or
+    /// `height` is given, the other is computed to preserve aspect ratio; when
+    /// neither is given, raster images keep their original dimensions.
     #[default(None)]
     pub width: Option<i64>,
 
-    /// Target height in pixels. See [`width`](Self::width).
+    /// Target height in pixels (positive integer). See `width` above for
+    /// single-axis and default sizing behavior.
     #[default(None)]
     pub height: Option<i64>,
 
-    /// How the image is fit into `width`×`height` when both are given:
-    /// `"contain"` scales to fit inside the box (aspect preserved), `"cover"`
-    /// scales and crops to fill it (aspect preserved), `"stretch"` forces the
-    /// exact dimensions (aspect distorted). `cover`/`stretch` require both
-    /// dimensions.
+    /// How the image fits into `width` × `height` when resizing:
+    ///
+    /// - `"contain"` (default): scales to fit inside the box without cropping,
+    ///   preserving aspect ratio. Works with one or both dimensions.
+    /// - `"cover"`: scales and center-crops to fill the box, preserving aspect
+    ///   ratio. Requires both `width` and `height`.
+    /// - `"stretch"`: scales to the exact dimensions, ignoring aspect ratio.
+    ///   Requires both `width` and `height`.
     #[default(Fit::Contain)]
     pub fit: Fit,
 
-    /// The resampling filter used when scaling. `"lanczos"` (the default) gives
-    /// the best downscaling quality; cheaper options trade quality for speed.
-    /// Ignored for SVG/PDF sources, which render directly at the target size.
+    /// Resampling filter used when resizing raster images: `"lanczos"`
+    /// (default, best downscaling quality), `"gaussian"`, `"catmull-rom"`,
+    /// `"triangle"`, or `"nearest"`. Ignored for SVG and PDF sources, which are
+    /// rendered directly at the target size.
     #[default(Filter::Lanczos)]
     pub filter: Filter,
 
-    /// Output format. `{auto}` (the default) preserves the detected source
-    /// format; otherwise the image is transcoded to the named format.
+    /// Output image format: `"png"`, `"jpeg"`, `"gif"`, `"webp"`, `"avif"`, or
+    /// `auto`.
+    ///
+    /// With `auto` (default), raster inputs preserve their detected format
+    /// (erroring if the format cannot be re-encoded). SVG and PDF sources
+    /// require an explicit raster format.
     #[default(Format::Auto)]
     pub format: Format,
 
-    /// Encoder quality, 1–100, for lossy formats (JPEG, WebP, AVIF). Ignored by
-    /// PNG and GIF.
+    /// Encoder quality from `1` to `100` for lossy formats (`"jpeg"`, `"webp"`,
+    /// `"avif"`). Ignored by `"png"` and `"gif"`.
     #[default(75)]
     pub quality: u8,
 
-    /// Bundle-relative output path policy.
+    /// Output path policy: `auto`, an explicit bundle path, or a
+    /// `(hash, ext, stem) => str` function. See
+    /// #link(<asset-output>)[Output paths].
     #[default(OutputReq::Auto)]
     pub output: OutputReq,
 }

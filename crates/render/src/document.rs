@@ -153,143 +153,138 @@ impl Hasher for Sha256Hasher {
     }
 }
 
-/// Defines a page of the website.
+/// Defines a page of the site and its metadata.
 ///
-/// Conventionally, document metadata is provided near the top of each page.
-/// with a `set` rule. Every field is then available on this page via `#context
-/// document.<field>`, and the whole site's metadata is available through
-/// #link(<documents>)[`documents()`].
+/// `document` serves two roles:
+///
+/// - *Page metadata (`#set document(..)`)*: placed near the top of a file under
+///   `content/` to attach metadata to that page. Read any field back on the
+///   page inside `#context` via `document.<field>` (e.g. `document.title`,
+///   `document.output`, `document.extra`), or query every page in the site with
+///   #link(<documents>)[`documents()`].
+/// - *Inline pages (`#document(..)[body]`)*: called as a constructor inside
+///   another page or loop to emit an additional HTML page. The element renders
+///   nothing where it sits; Twyla hoists its body to its own output path and
+///   wraps it with `{kind}-template(body)` like any file page.
+///
+/// Setting metadata on a content file:
 ///
 /// ```example
 /// #set document(
 ///   title: "Rewriting My Blog",
 ///   date: datetime(year: 2026, month: 4, day: 12),
-///   description: "Why I moved off Markdown.",
+///   description: [Why I moved off Markdown.],
 ///   kind: "post",
+///   extra: (tags: ("typst", "web")),
 /// )
 /// ```
 ///
-/// It is also possible to create new pages inline, by constructing documents:
+/// Creating an inline page and linking to its URL:
+///
 /// ```example
-/// #context link(
-///     document(
-///         title: "Page within a page",
-///         output: auto,
-///     )[Hello from a page within a page!].url(),
-/// )[This is a link to a page within a page]
+/// #context {
+///   let note = document(
+///     title: "Page within a page",
+///     output: auto,
+///   )[Hello from a page within a page!]
+///
+///   link(note.url())[Read the inline note]
+/// }
 /// ```
 #[elem(scope, name = "document", Construct)]
 pub struct TwylaDocument {
-    /// Where to write the document, as a bundle output path — e.g.
-    /// `"foo/index.html"` for a page called "foo", or `"foo.html"`. Can be used
-    /// to create a page literally called "main".
+    /// Where to write the page in the output directory, as a bundle path such
+    /// as `"about/index.html"` or `"/feed.xml"`.
     ///
-    /// A *relative* path (no leading `/`) resolves against a base: for a
-    /// full-file page, the source's folder below `content/`
-    /// (`content/blog/post.typ` → `blog/`, so `output: "extra.html"` →
-    /// `blog/extra.html`); for an inline `document(..)`, the enclosing page's
-    /// output directory. A leading `/` is bundle-root-absolute
-    /// (`output: "/feed.xml"`), ignoring that base. When `auto`, a full-file
-    /// page derives its output from the source filename and an inline document
-    /// gets a fingerprinted `assets/document-<hash>.html` path.
+    /// - `auto` (the default): file pages derive their path from their location
+    ///   under `content/` (see #link(<project-layout>)[Project layout]); inline
+    ///   documents get a content-fingerprinted `/assets/document-<hash>.html`.
+    /// - A string: leading `/` is bundle-root-absolute (`"/404.html"`). A
+    ///   relative path resolves against the source file's folder under
+    ///   `content/` for file pages (`content/blog/post.typ` with
+    ///   `output: "extra.html"` writes `blog/extra.html`), or against the
+    ///   enclosing page's output directory for inline documents.
+    /// - A function `(hash, ext, stem) => str`: receives the 64-character
+    ///   SHA-256 hex digest of the document's inputs, `"html"`, and the source
+    ///   filename stem (`""` for inline documents), and returns a bundle path.
     ///
-    /// A function receives the document's full input hash, `"html"`, and its
-    /// source stem (empty for an inline document), and returns a path:
-    /// `(hash, ext, stem) => "previews/" + hash + "." + ext`.
+    /// When read back via `#context document.output` or
+    /// #link(<documents>)[`documents()`], the resolved path is always
+    /// root-absolute (e.g. `"/blog/post/index.html"`).
     #[default(DocumentOutput::Auto)]
     pub output: DocumentOutput,
 
-    /// The page's title.
+    /// The page's title, used in templates, `<title>` tags, and listings.
     pub title: Option<Content>,
 
     /// The page's publication date.
     pub date: Option<Datetime>,
 
-    /// A short description or summary of the page.
+    /// A short description or summary of the page. Use
+    /// #link(<plain-text>)[`plain-text()`] when placing rich content inside an
+    /// HTML attribute such as `<meta name="description">`.
     pub description: Option<Content>,
 
-    /// What kind of page this is, e.g. `"post"` or `"page"` — used to group
-    /// pages in listings and feeds, and to dispatch the matching
-    /// `{kind}-template(body)` export from the active template (`templates/lib.typ`
-    /// or `--template`). If no `{kind}-template` export exists, the page renders
-    /// unchanged (there is no fallback to `page-template`, so choosing a custom
-    /// kind opts a page out of automatic wrapping). If `auto`, defaults from the
-    /// source filename (or `"page"` for an inline `document(..)`):
+    /// Classifies the page for listings and selects the automatic template
+    /// wrapper `{kind}-template(body)` from the active template (see
+    /// #link(<templates>)[Templates & themes]).
+    ///
+    /// If the active template does not export `{kind}-template`, the page
+    /// renders unwrapped. There is no fallback to `page-template`, so a custom
+    /// kind can intentionally opt a page out of automatic wrapping.
+    ///
+    /// When `auto`, defaults from the source filename (or `"page"` for an
+    /// inline `document(..)`):
     ///
     /// #table(
     ///   columns: 2,
     ///   table.header[Kind][Default for],
-    ///   [`"root"`], [`content/main.typ` — the site index],
-    ///   [`"dir"`], [`content/<dir>/main.typ` — a section index],
+    ///   [`"root"`], [`content/main.typ` (the site index)],
+    ///   [`"dir"`], [`content/<dir>/main.typ` (a section index)],
     ///   [`"page"`], [any other file or inline `document(..)`],
     /// )
     pub kind: Smart<EcoString>,
 
-    /// Arbitrary extra data for your own use. Available as `document.extra`
-    /// and as the `extra` field of this page's [`documents`] entry. Defaults to
-    /// an empty dictionary, so templates can `document.extra.at(.., default: ..)`
-    /// without first checking for `none`.
+    /// Arbitrary author-defined metadata (commonly a dictionary of tags,
+    /// categories, or theme options).
+    ///
+    /// On the page itself, `#context document.extra` defaults to an empty
+    /// dictionary `(:)`, so templates can call
+    /// `document.extra.at("tags", default: ())` without checking for `none`. In
+    /// #link(<documents>)[`documents()`], file pages that did not set `extra`
+    /// report `none`.
     #[default(Value::Dict(Dict::new()))]
     pub extra: Value,
 
-    /// Whether this page is a draft. Drafts are still built, but are
-    /// conventionally excluded from listings and feeds.
+    /// Marks the page as a draft. Draft pages are still built and served, so
+    /// you can preview them directly; listings and feeds conventionally filter
+    /// on `not doc.draft`.
     #[default(false)]
     pub draft: bool,
 
-    /// Send visitors of this page somewhere else. The page still exists as far
-    /// as the site is concerned — it keeps its `title`, `date`, `kind`, `extra`
-    /// and its row in [`documents`] — but its URL redirects to this target:
-    /// an absolute URL with a scheme and host (`"https://example.org/project"`)
-    /// or a root-relative path (`"/new-home/"`). Relative targets (`"next"`)
-    /// and targets with whitespace or control characters are rejected. The
-    /// target is normalized once (percent-encoded, `.`/`..` resolved, a bare
-    /// host gains its `/`), and that form is what `document.redirect` reads
-    /// back.
+    /// Redirects visitors from this page's URL to another location while
+    /// keeping the page and its metadata in #link(<documents>)[`documents()`].
     ///
-    /// For a redirecting page twyla:
-    ///
-    /// - renders the page with the site's own templates, exactly like any
-    ///   other page. Twyla never adds markup to it. So that static hosts
-    ///   without `_redirects` support still follow it, the template's
-    ///   `<head>` should carry, when `document.redirect != none`,
-    ///   `<meta http-equiv="refresh" content="0; url=TARGET">`,
-    ///   `<link rel="canonical" href="TARGET">` and
-    ///   `<meta name="robots" content="noindex">`. Twyla warns
-    ///   (`redirect-refresh`, `redirect-canonical`) when the refresh or
-    ///   canonical tag is missing or points elsewhere;
-    /// - adds a rule to `_redirects` at the output root. On Cloudflare Pages
-    ///   that rule makes the URL answer with a real HTTP redirect. A
-    ///   `static/_redirects` you supply is kept, with twyla's rules appended
-    ///   after yours (the first matching rule wins, so yours take
-    ///   precedence). Other hosts read `_redirects` differently (Netlify, for
-    ///   one, serves an existing file over a non-forced rule and has no
-    ///   307), so there the page's own refresh tag does the redirecting;
-    /// - answers the page with a real redirect under `twyla serve`.
-    ///
-    /// Listings can link straight to the target via the `redirect` field of
-    /// the page's [`documents`] entry:
-    ///
-    /// ```typ
-    /// #set document(
-    ///   title: "Field Notes",
-    ///   kind: "post",
-    ///   redirect: "https://example.com/field-notes",
-    /// )
-    /// ```
+    /// Accepts an absolute URL with scheme and host
+    /// (`"https://example.org/notes/"`) or a root-relative path
+    /// (`"/new-home/"`); relative paths, protocol-relative URLs, whitespace,
+    /// and control characters are rejected. Targets are normalized and
+    /// percent-encoded once, and `document.redirect` reads back that form.
+    /// See #link(<redirects>)[Redirects] for `_redirects` generation and
+    /// template `<head>` tags.
     pub redirect: Option<Redirect>,
 
-    /// The HTTP status of a `redirect`: `302` (temporary,
-    /// the default), `301` (permanent), `307` or `308` (the method-preserving
-    /// variants). Has no effect unless `redirect` is set.
+    /// HTTP status code for `redirect`: `302` (temporary, default), `301`
+    /// (permanent), `307`, or `308` (method-preserving temporary and permanent).
+    /// Ignored unless `redirect` is set.
     #[default(RedirectStatus(302))]
     pub redirect_status: RedirectStatus,
 
-    /// The body of an _inline_ document. When `document` is called as a
-    /// constructor — `#document(output: "x")[stuff]` — this carries `stuff`,
-    /// which twyla hoists into its own bundle output (see [`crate::compile`]).
-    /// `#set document(..)` never touches this (required positional fields aren't
-    /// settable), so the set-rule-only metadata-carrier use is unaffected.
+    /// The content body of an _inline_ document created with
+    /// `#document(..)[body]`.
+    ///
+    /// Required positional argument when constructing an inline document; never
+    /// used in `#set document(..)` rules.
     #[required]
     pub body: Content,
 }
@@ -334,26 +329,30 @@ impl Construct for TwylaDocument {
 
 #[scope]
 impl TwylaDocument {
-    /// The page's public URL. Two call forms:
+    /// Returns the public URL of a page (with trailing `index.html` stripped
+    /// and `--base-url` prefixed when configured).
     ///
-    /// - `document.url()` (no self) → the *current* page's URL, built from the
-    ///   output twyla derived for it.
-    /// - `document(output: "x")[..].url()` (method, on an instance) → that
-    ///   document's URL, and *discovers it for emission* — so an inline
-    ///   document consumed only through `.url()` (never shown) is still routed.
-    ///   Discovery dedups by `output`, so calling `.url()` repeatedly, or
-    ///   `.url()` on a document that is also shown, emits it exactly once.
+    /// Supports two call forms, both requiring `#context`:
     ///
-    /// Contextual — call it inside `#context`. `context` precedes the optional
-    /// `this` self-positional: the `#[func]` macro classifies special params by
-    /// name and forwards them ahead of ordinary positionals (the instance is
-    /// prepended as that positional on a method call).
+    /// - `document.url()`: the _current_ page's public URL.
+    /// - `doc.url()` (on an inline `document(..)[..]` value): that inline
+    ///   page's public URL. Calling `.url()` also registers the inline document
+    ///   for emission even if it is never placed in the page body. Repeated
+    ///   calls (or both showing and calling `.url()`) deduplicate by `output`,
+    ///   emitting the page once.
+    ///
+    /// ```example
+    /// #context [This page is served at #document.url().]
+    /// ```
+    // Implementation note: `context` precedes the optional `this`
+    // self-positional because `#[func]` classifies special params by name and
+    // forwards them ahead of ordinary positionals.
     #[func(contextual)]
     fn url(
         engine: &mut Engine,
         context: Tracked<Context>,
-        /// The document instance — present only on a method call (`doc.url()`),
-        /// absent on the static `document.url()`.
+        /// The document instance on a method call (`doc.url()`), omitted for
+        /// `document.url()`.
         #[default]
         this: Option<Content>,
     ) -> SourceResult<Str> {
@@ -624,25 +623,43 @@ impl Introspect for DocumentsArrayIntrospect {
     }
 }
 
-/// The list of every page in the site.
+/// Returns metadata for every page in the site, including both file pages under
+/// `content/` and discovered inline `document(..)` pages.
 ///
-/// Returns an array with one dictionary per page, each carrying that page's
-/// `url` plus the metadata it set via `#set document(..)`:
-/// `url`, `title`, `date`, `description`, `kind`, `draft`, `extra`,
-/// `redirect` (the `redirect` target, or `none`), and
-/// `redirect-status`.
-/// Access fields with ordinary dot syntax, e.g. `doc.title`.
+/// Must be called inside `#context` (outside `#context`, site pages have not
+/// been collected yet and the array is empty). Each element is a dictionary
+/// with the following keys:
 ///
-/// This is contextual — call it inside a `#context` block:
+/// #table(
+///   columns: 3,
+///   table.header[Key][Type][Description],
+///   [`url`], [`str`], [Public URL (trailing `index.html` stripped, with `--base-url` if set).],
+///   [`output`], [`str`], [Root-absolute bundle output path, e.g. `"/blog/post/index.html"`.],
+///   [`title`], [`content` or `none`], [Page title from `document(title: ..)`.],
+///   [`date`], [`datetime` or `none`], [Publication date from `document(date: ..)`.],
+///   [`description`], [`content` or `none`], [Summary from `document(description: ..)`.],
+///   [`kind`], [`str`], [Resolved page kind (`"root"`, `"dir"`, `"page"`, or custom).],
+///   [`draft`], [`bool`], [Whether the page is marked as a draft.],
+///   [`extra`], [`any`], [Author-defined data from `document(extra: ..)`, or `none` if omitted on a file page.],
+///   [`redirect`], [`str` or `none`], [Normalized redirect target, or `none`.],
+///   [`redirect-status`], [`int`], [Configured HTTP redirect status (`301`, `302`, `307`, or `308`).],
+/// )
 ///
-/// ```typ
-/// #context for doc in documents() {
-///   if doc.kind == "post" and not doc.draft [
-///     // A redirecting page links straight to its target.
-///     == #link(if doc.redirect != none { doc.redirect } else { doc.url }, doc.title)
-///     #doc.date.display()
+/// Filtering, sorting, and linking to posts (sending redirecting posts directly
+/// to their target):
 ///
-///     #doc.description
+/// ```example
+/// #context {
+///   let posts = documents()
+///     .filter(d => d.kind == "post" and not d.draft)
+///     .sorted(key: d => d.date)
+///     .rev()
+///
+///   for post in posts [
+///     #let href = if post.redirect != none { post.redirect } else { post.url }
+///     == #link(href, post.title)
+///     #if post.date != none [#post.date.display()]
+///     #post.description
 ///   ]
 /// }
 /// ```

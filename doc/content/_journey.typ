@@ -41,6 +41,7 @@
   class: "",
 ) = if "twyla-version" in dictionary(sys) {
   sources = sources.pos()
+  let no-preview = result == none
   if result == auto {
     result = []
     for s in sources {
@@ -59,7 +60,8 @@
       }
     }
   }
-  html.div(class: "example-workspace journey-workspace " + class, [
+  let classes = "example-workspace journey-workspace" + if no-preview { " no-preview" } else { "" } + if class != "" { " " + class } else { "" }
+  html.div(class: classes, [
     #show heading.where(level: 3): body => html.div(
       class: "journey-panel-bar",
       html.span(class: "panel-meta", body.body)
@@ -76,14 +78,16 @@
         }
       }
     })
-    #html.div(class: "journey-result", {
-      context html.div(
-        class: "journey-browser " + class,
-        html.iframe(src: document(output: auto, kind: "example")[
-          #result
-        ].url()),
-      )
-    })
+    #if not no-preview {
+      html.div(class: "journey-result", {
+        context html.div(
+          class: "journey-browser " + class,
+          html.iframe(src: document(output: auto, kind: "example")[
+            #result
+          ].url()),
+        )
+      })
+    }
   ])
 } else {
   sources = sources.pos()

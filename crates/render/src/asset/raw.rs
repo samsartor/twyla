@@ -8,22 +8,42 @@ use typst_library::foundations::{Bytes, Packed, ShowFn, Str, StyleChain, cast, e
 
 pub(crate) use twyla_core::asset::raw::{RawSpec, build};
 
-/// Emit inline data verbatim as an asset.
+/// Emits in-memory text or bytes verbatim as an asset.
 ///
-/// Use [`asset.file`](super::file::FileAsset) for a path that should be read
-/// and watched; `asset.raw` never touches the filesystem.
+/// `asset.raw` never touches the filesystem; it is ideal for generated files
+/// such as RSS feeds, JSON indexes, or synthesized stylesheets. Use
+/// #link(<asset-file>)[`asset.file`] for files on disk that should be read and
+/// watched for changes. `.read()` defaults to `encoding: none` (raw `bytes`).
+///
+/// ```example
+/// // Emit an Atom feed at a fixed root path without rendering any HTML:
+/// #asset.raw(
+///   "<?xml version=\"1.0\" encoding=\"utf-8\"?><feed/>",
+///   extension: "xml",
+///   output: "/atom.xml",
+/// )
+///
+/// // Or link to generated JSON with a fingerprinted URL:
+/// #context html.a(
+///   href: asset.raw("{\"ok\":true}", extension: "json").url(),
+/// )[Download data]
+/// ```
 #[elem(scope, name = "raw")]
 pub struct RawAsset {
-    /// Text or bytes to emit verbatim.
+    /// Inline text (`str`, UTF-8 encoded) or binary data (`bytes`) to emit
+    /// verbatim.
     #[required]
     pub data: RawData,
 
-    /// Output extension, without a leading dot. This drives the generated
-    /// filename and static-server content type.
+    /// Output file extension without a leading dot (e.g. `"json"`, `"xml"`,
+    /// `"css"`). Used in the default fingerprinted filename and to infer the
+    /// dev server's `Content-Type` header.
     #[default(EcoString::from("bin"))]
     pub extension: EcoString,
 
-    /// Bundle-relative output path policy.
+    /// Output path policy: `auto`, an explicit bundle path, or a
+    /// `(hash, ext, stem) => str` function. See
+    /// #link(<asset-output>)[Output paths].
     #[default(OutputReq::Auto)]
     pub output: OutputReq,
 }
