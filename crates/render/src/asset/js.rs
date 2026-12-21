@@ -9,8 +9,8 @@ use typst_library::foundations::{
 use typst_library::loading::{Encoding, Readable};
 
 use super::{
-    AssetInput, AssetSpec, CompanionKind, OutputReq, decode, decode_empty, emit_or_request,
-    introspect_asset, resolve_or_request,
+    AssetInput, AssetSpec, CompanionKind, OutputReq, decode, decode_empty, introspect_asset,
+    resolve_or_request, show_asset,
 };
 
 pub(crate) use twyla_asset_js::{Format, JsOptions, JsSpec, Platform, build_group};
@@ -26,23 +26,34 @@ pub(crate) use twyla_asset_js::{Format, JsOptions, JsSpec, Platform, build_group
 /// parameter: entries and chunks always land flat under `assets/` so relative
 /// chunk imports remain valid.
 ///
+/// Placing `#asset.js(..)` directly in content emits the bundled entry (with
+/// its chunks and companions) and renders `<link rel="modulepreload">` tags for
+/// static chunk dependencies before `<script type="module" src="..">` (or a
+/// classic `<script src="..">` when `format: "iife"`). Use `.preload()` and
+/// `.url()` inside `#context` when placing preload links separately in
+/// `<head>` or adding custom `<script>` attributes. Use `.read()` to inline a
+/// single-file bundle.
+///
 /// See #link(<javascript>)[JavaScript & TypeScript] for details on shared-chunk
 /// code splitting, module and `tsconfig.json` resolution, Vite-style asset
 /// queries (`?raw`, `?url`, `?inline`, `?worker`), web workers, and
 /// `process.env.NODE_ENV` / `import.meta.env`.
 ///
 /// ```example
-/// #let app = asset.js(
+/// // Emit the bundle and render modulepreload <link>s + <script type="module">:
+/// #asset.js(
 ///   "/scripts/main.tsx",
 ///   define: (SITE: (debug: false)),
 ///   modules: ("virtual:site": (title: "My Blog")),
 /// )
 ///
+/// // Or customize placement and attributes manually:
+/// #let app = asset.js("/scripts/main.tsx")
 /// #context {
 ///   for href in app.preload() {
 ///     html.link(rel: "modulepreload", href: href)
 ///   }
-///   html.script(type: "module", src: app.url())
+///   html.script(type: "module", src: app.url(), async: true)
 /// }
 /// ```
 #[elem(scope, name = "js")]
@@ -217,7 +228,10 @@ impl JsAsset {
     ///
     /// Requires `#context`. Excludes the entry itself, dynamic `import()`
     /// chunks, and workers. Marks the entry and its chunks for emission just
-    /// like `.url()`.
+    /// like `.url()`. Bare `#asset.js(..)` renders these
+    /// `<link rel="modulepreload">` tags automatically before its module
+    /// `<script>`; call `.preload()` directly when placing or customizing them
+    /// yourself.
     #[func(contextual)]
     fn preload(
         engine: &mut ::typst_library::engine::Engine,
@@ -240,9 +254,17 @@ impl JsAsset {
 }
 
 /// Default show: a bare `asset.js(..)` emits (with its chunks) and renders
-/// nothing.
+/// `<link rel="modulepreload">` tags for static dependencies before
+/// `<script type="module" src="..">` (or a classic `<script src="..">` for
+/// `format: "iife"`).
 pub const SHOW_RULE: ShowFn<JsAsset> = |elem, engine, styles| {
-    emit_or_request(engine, spec(elem, styles), elem.span(), Ok(OutputReq::Auto))
+    show_asset(
+        engine,
+        styles,
+        spec(elem, styles),
+        elem.span(),
+        Ok(OutputReq::Auto),
+    )
 };
 
 /// Build an `asset.js` element's [`AssetSpec`] from its (style-resolved)

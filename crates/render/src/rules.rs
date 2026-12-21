@@ -57,9 +57,11 @@ pub fn install(rules: &mut NativeRuleMap) {
     rules.register(Target::Html, crate::document::RENDER_INTROSPECTION);
     rules.register(Target::Paged, crate::document::RENDER_INTROSPECTION);
 
-    // Assets are usually consumed via `.url()`/`.read()` (which discard the
-    // element). A bare `#asset.file(..)` left in markup still requests emission
-    // and vanishes, document-style. `register`: twyla owns these elements.
+    // Bare `#asset.*(..)` elements route through `show_asset`: every type still
+    // requests file emission, rendering default HTML on `Target::Html` (`<img>`,
+    // `<link rel="modulepreload">` + `<script>`, `<style>`) or empty content for
+    // emit-only types (`file`, `raw`, `typst` PDF/HTML) and non-HTML targets.
+    // `register`: twyla owns these elements.
     rules.register(Target::Html, crate::asset::file::SHOW_RULE);
     rules.register(Target::Paged, crate::asset::file::SHOW_RULE);
     rules.register(Target::Html, crate::asset::sass::SHOW_RULE);
@@ -263,16 +265,9 @@ const IMAGE_RULE: ShowFn<ImageElem> = |elem, engine, styles| {
         )
     };
 
-    let mut img = HtmlElem::new(tag::img).with_attr(attr::src, src.as_str());
+    let mut img = crate::asset::image_tag(src.as_str(), dimensions);
     if let Some(alt) = elem.alt.get_cloned(styles) {
         img = img.with_attr(attr::alt, alt);
-    }
-    // Intrinsic pixel dimensions reserve the image's box before it loads,
-    // avoiding layout shift; present once the asset resolves (a miss has none).
-    if let Some((w, h)) = dimensions {
-        img = img
-            .with_attr(attr::width, eco_format!("{w}"))
-            .with_attr(attr::height, eco_format!("{h}"));
     }
     Ok(BlockElem::packed(img.pack().spanned(span)))
 };

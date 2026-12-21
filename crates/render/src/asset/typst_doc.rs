@@ -1,7 +1,7 @@
 //! `asset.typst` — Typst element binding and show rule for compiled Typst
 //! document assets.
 
-use super::{AssetSpec, OutputReq, emit_or_request};
+use super::{AssetSpec, OutputReq, show_asset};
 use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 use typst_library::loading::Encoding;
@@ -23,17 +23,28 @@ pub(crate) use twyla_asset_typst::{Format, TypstInput, TypstSource, TypstSpec, b
 /// and produce standard multi-page output for `"pdf"`. All optional fields are
 /// settable with `#set asset.typst(..)`.
 ///
+/// Placing `#asset.typst(..)` directly in content always emits the compiled
+/// file: `"svg"` and `"png"` also render `<img src="..">` (with `width` and
+/// `height` attributes when intrinsic dimensions are available), whereas
+/// `"pdf"` and `"html"` emit only and render no HTML markup. Use `.url()` inside
+/// `#context` for links or custom attributes. Use `.read()` with
+/// #link(<raw-html>)[`raw-html`] to splice compiled SVG inline without emitting
+/// a file.
+///
 /// ```example
+/// // Emit and render compiled Typst content as <img src="..">:
+/// #asset.typst([
+///   #set page(width: auto, height: auto, margin: 2mm)
+///   #circle(radius: 10pt, fill: blue)
+/// ])
+///
 /// // Compile a project .typ file to a downloadable PDF:
 /// #context html.a(
 ///   href: asset.typst("_diagram.typ", format: "pdf").url(),
 /// )[Download PDF]
 ///
-/// // Render inline Typst content as an SVG and splice it verbatim:
-/// #context raw-html(asset.typst([
-///   #set page(width: auto, height: auto, margin: 2mm)
-///   #circle(radius: 10pt, fill: blue)
-/// ], format: "svg", minify: true).read())
+/// // Or splice compiled SVG markup inline without emitting a file:
+/// #context raw-html(asset.typst("_diagram.typ", format: "svg", minify: true).read())
 /// ```
 #[elem(scope, name = "typst")]
 pub struct TypstAsset {
@@ -95,10 +106,13 @@ fn output(elem: &Packed<TypstAsset>, styles: StyleChain) -> HintedStrResult<Outp
     Ok(elem.output.get_cloned(styles))
 }
 
-/// Default show: a bare `asset.typst(..)` emits and renders nothing.
+/// Default show: a bare `asset.typst(..)` emits the compiled output, rendering
+/// `<img src="..">` (with `width`/`height` when available) for `svg`/`png` and
+/// nothing for `pdf`/`html`.
 pub const SHOW_RULE: ShowFn<TypstAsset> = |elem, engine, styles| {
-    emit_or_request(
+    show_asset(
         engine,
+        styles,
         spec(elem, styles),
         elem.span(),
         output(elem, styles),

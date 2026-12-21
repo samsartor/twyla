@@ -310,9 +310,10 @@
     value: asset,
     intro: [
       See #link(<assets-concept>)[Assets] for the high-level asset model,
-      caching, consumption modes, and #link(<asset-output>)[Output paths].
-      Every asset type exposes `.url()` and `.read()` below, followed by the
-      seven asset constructors.
+      default HTML rendering, caching, and #link(<asset-output>)[Output paths].
+      Every asset type can be placed directly in content as an element and
+      exposes `.url()` and `.read()` below, followed by the seven asset
+      constructors.
     ],
   ),
   (kind: "ref", name: "raw-html", value: raw-html),
