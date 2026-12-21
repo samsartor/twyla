@@ -270,11 +270,11 @@ as part of the theme, in order to generate the actual favicon URL!
 
 = Customization
 <customization>
-Twyla customization and theming builds on Typst's
-#link("https://typst.app/docs/reference/styling#show-rules")[show rules];,
-packaged into a template directory containing `lib.typ`.
-
-For a single page, you can always write a show rule directly in content:
+Twyla customization and theming is mainly accomplished using Typst's
+usual
+#link("https://typst.app/docs/reference/styling#show-rules")[show rules];.
+For example, you can replace Twyla's default theme and build your own
+HTML from scratch:
 
 ```example
 #show: body => {
@@ -309,138 +309,46 @@ For a single page, you can always write a show rule directly in content:
 ...
 ```
 
-Again, notice the uses of `asset.url()`. Twyla's #link("/reference/#asset")[asset
-system] automatically processes SASS to CSS (via
-#link("https://github.com/connorskees/grass")[grass]), Typst #emph[content] into
-PNG/SVG/PDF/HTML, raster/vector images, SVGs, and JS/TS/JSX bundles (via
-#link("https://rolldown.rs")[rolldown]).
+Again, notice the uses of `asset.url()`. Twyla's #link("/reference/asset")[asset
+system] can automatically convert assets such as SASS to CSS (using the
+#link("https://github.com/connorskees/grass")[grass] library) and Typst
+#emph[content] into PNG/SVG/PDF (using Typst itself). Soon we'll include TS to
+JS conversion using #link("https://rolldown.rs")[rolldown] as well.
 
-== Automatic Templates and the `template` Module
-
-Instead of repeating `#show` rules on every page, put your theme in
-`templates/lib.typ`:
+Instead of stylizing every post separately, you probably want to create
+a common set of templates:
 
 #project-example(
   ```tree
   content/
   ├ main.typ
+  ├ rewriting-my-blog.typ
+  ├ oops-i-vibecoded-my-blog.typ
   └ how-to-bake-bread.typ
   sass/
   └ main.sass
   templates/
-  └ lib.typ
+  ├ base.typ
+  ├ home.typ
+  └ post.typ
   ```,
-  [=== templates/lib.typ],
   ```typst
-  #let note(body) = html.aside(class: "note", body)
-
-  #let post-template(body) = context html.html({
-    html.head({
-      html.meta(charset: "utf-8")
-      html.title(document.title)
-      html.link(rel: "stylesheet", href: asset.sass("/sass/main.sass").url())
-    })
-    html.body({
-      html.h1(document.title)
-      body
-    })
-  })
-  ```,
-  [=== content/how-to-bake-bread.typ],
-  ```typst
-  #import template: note
+  #import "/templates/post.typ": post-template
   #set document(
     title: "How to Bake Bread",
-    kind: "post",
     description: "The recipe for bread I learned from that talking rat",
   )
 
-  #note[Start with good flour.]
+  #show: post-template.with(theme-color: blue)
 
   == Step 1: Finding Grinded Wheat
   ...
   ```,
-  result: [
-    #html.h1[How to Bake Bread]
-    #html.aside(class: "note")[Start with good flour.]
-    == Step 1: Finding Grinded Wheat
-  ],
 )
 
-When `templates/lib.typ` exists, Twyla automatically evaluates it and applies
-the matching `{kind}-template(body)` export as an outer wrapper around every
-page (including inline `#document(..)` pages):
-
-- Page kinds default from the source filename: `"root"` for `content/main.typ`,
-  `"dir"` for `content/<dir>/main.typ`, and `"page"` for any other file or
-  inline `document(..)`. Set `#set document(kind: "post")` to pick a different
-  template (`post-template`).
-- Inside the template wrapper, `#context document.title`, `document.kind`,
-  `document.output`, `document.extra`, and `document.url()` all see the page's
-  resolved fields.
-- Ordinary `#show:` rules inside a page continue to work and stack inside the
-  outer template wrapper.
-- #strong[No-match opt-out:] If the template does not export
-  `{kind}-template`, the page renders unchanged — there is no fallback to
-  `page-template`. Inventing an unmatched kind (for example
-  `#set document(kind: "raw")`) opts a page out of automatic wrapping. If a
-  matching `{kind}-template` export exists but is not a function, compilation
-  fails with an error.
-- #strong[Global `template` module:] All exports of the active `lib.typ` are
-  exposed to content pages as a built-in Typst module named `template`, so both
-  `#import template: note` and `#template.note[...]` work without hardcoding a
-  path. Project `/templates/...` imports are never shadowed. If no implicit
-  `templates/lib.typ` exists, `template` is an empty module and no wrapping
-  occurs.
-- #strong[Breaking change:] Earlier Twyla sites manually wrote
-  `#import "/templates/lib.typ": *` and `#show: {kind}-template` in each page.
-  Remove those redundant manual `#show` rules when `templates/lib.typ` exports
-  `{kind}-template`, otherwise the page will be wrapped twice.
-
-== External and Remote Templates (`--template`)
-
-Pass `--template <source>` (or `TWYLA_TEMPLATE`) to `twyla build`,
-`twyla serve`, or `twyla convert` to select an explicit template directory or a
-Git repository instead of `templates/lib.typ`. An explicit `--template` must
-contain `lib.typ` (missing or invalid modules fail the build).
-
-```sh
-twyla build --template ../my-theme
-twyla serve --template https://github.com/owner/theme
-twyla build --template https://github.com/owner/theme.git#v1.2.0
-twyla build --template github:owner/themes#release/v2:themes/blog
-twyla build --template github.com/owner/themes#:themes/minimal
-twyla build --template git@github.com:owner/theme.git#main
-twyla build --template ssh://git@git.example.com/team/theme
-```
-
-Inside an external template directory, relative imports and assets
-(`#import "parts.typ"`, `asset.sass("styles/main.scss")`) resolve within the
-template directory, while absolute `/...` paths (including `/templates/...` and
-`/sass/...`) resolve from the site root. Local `--template` paths resolve
-relative to the caller's current directory and are watched for live reload in
-`twyla serve`.
-
-Remote templates use the `remote[#ref][:subdir]` syntax:
-
-- Supported remotes: `https://...` (with or without `.git`), `ssh://...`,
-  `git@host:path`, `github.com/owner/repo`, and `github:owner/repo`. Ordinary
-  filesystem paths remain local.
-- Branches, tags (including names with `/`), commit hashes, and nested
-  subdirectories are supported (`remote`, `remote#ref`, `remote#:subdir`,
-  `remote#ref:subdir`). The repository root is the default directory.
-- Remote repositories are fetched shallowly with the system `git` binary into
-  the git-ignored `.twyla/templates/` directory, keyed by remote. Twyla reuses
-  the cached checkout offline on subsequent builds (and never refreshes per
-  watch rebuild in `twyla serve`). Pass `--update-template` to re-fetch, or
-  switch the requested `#ref` (including switching back to the default branch or
-  a previously used ref).
-- #strong[Trust and security:] A template runs Typst code during your build with
-  read access to files inside your site root (via absolute `/...` paths) and
-  uses Twyla's asset pipelines. Only use templates from authors you trust, pin
-  immutable tags or commit hashes for reproducible builds, and never embed
-  credentials in `--template` URLs (use SSH keys or a Git credential helper
-  instead).
+Twyla themes can also be arbitrary typst packages. Conventionally, a Twyla theme
+should expose `KIND-template` functions and/or `KIND-default` constants for each
+supported page `KIND` (eg `"page"`, `"root"`, `"dir"`, `"draft"`).
 
 = Migrating
 
