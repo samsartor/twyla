@@ -1,8 +1,9 @@
 //! `asset.file` — build a verbatim, fingerprinted project file asset.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::ledger::{DepRecorder, annotate};
+use crate::template::FileRoots;
 use ecow::{EcoString, eco_vec};
 use typst_library::diag::{SourceDiagnostic, SourceResult};
 use typst_syntax::{FileId, Span};
@@ -19,8 +20,15 @@ pub struct FileSpec {
 
 /// Fingerprint the file by streaming it through the recorder (never holding
 /// it in memory) and emit it as a copy of the source path.
-pub fn build(spec: &FileSpec, root: &Path, span: Span, rec: &DepRecorder) -> SourceResult<Built> {
-    let path = root.join(spec.file.vpath().get_without_slash());
+pub fn build(
+    spec: &FileSpec,
+    roots: FileRoots<'_>,
+    span: Span,
+    rec: &DepRecorder,
+) -> SourceResult<Built> {
+    let path = roots
+        .resolve_tracked(spec.file, rec)
+        .map_err(|err| eco_vec![SourceDiagnostic::error(span, EcoString::from(err))])?;
     let err = |err: std::io::Error| {
         eco_vec![SourceDiagnostic::error(
             span,

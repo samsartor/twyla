@@ -1,20 +1,12 @@
-// test_site post template. Apply at the top of a content page:
-//
-//   #import "/templates/page.typ": *
-//   #set document(
-//     title: "Hello, twyla",
-//     description: "...",
-//     date: datetime(year: 2026, month: 5, day: 28),
-//     kind: "post",
-//   )
-//   #show: page-template
+// test_site post template, re-exported as `post-template` from
+// `templates/lib.typ` so pages with `kind: "post"` are wrapped automatically.
 //
 // Emits the full `<html>` document; the remainder of the file is the body.
 // Metadata comes from `#set document(..)` (twyla's overloaded element) — the
 // template reads it back contextually, and twyla harvests the same fields into
-// `documents()`. No more redundant per-page metadata dict.
+// `documents()`.
 
-#import "/templates/lib.typ": (
+#import "helpers.typ": (
   base-url,
   format-date,
   text-of,

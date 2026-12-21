@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::ledger::{self, Dep, DepRecorder};
+use crate::template::FileRoots;
 use comemo::Tracked;
 use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::FsRoot;
@@ -93,7 +94,7 @@ pub fn locate_package(
 /// delegate to the live `world`.
 pub fn file_world<'a>(
     world: Tracked<'a, dyn World + 'a>,
-    root: &'a Path,
+    roots: FileRoots<'a>,
     packages: &'a SystemPackages,
     rec: &'a DepRecorder,
 ) -> RecordingWorld<'a> {
@@ -103,7 +104,7 @@ pub fn file_world<'a>(
         Arc::new(world.library().clone()),
         main.id(),
         Some(main),
-        root,
+        roots,
         packages,
         rec,
     )
@@ -120,8 +121,9 @@ pub struct RecordingWorld<'a> {
     /// `Some` for an inline-content compile (the synthetic main); `None` for a
     /// path source (the real file is read like any other project file).
     main_src: Option<Source>,
-    /// The project root project-file ids resolve against.
-    root: &'a Path,
+    /// The project and optional external template roots project-file ids
+    /// resolve against.
+    roots: FileRoots<'a>,
     /// Where package-file ids resolve (see [`locate_package`]).
     packages: &'a SystemPackages,
     rec: &'a DepRecorder,
@@ -146,7 +148,7 @@ impl<'a> RecordingWorld<'a> {
         library: Arc<LazyHash<Library>>,
         main_id: FileId,
         main_src: Option<Source>,
-        root: &'a Path,
+        roots: FileRoots<'a>,
         packages: &'a SystemPackages,
         rec: &'a DepRecorder,
     ) -> Self {
@@ -155,7 +157,7 @@ impl<'a> RecordingWorld<'a> {
             library,
             main_id,
             main_src,
-            root,
+            roots,
             packages,
             rec,
             loaded: Mutex::new(HashMap::new()),
@@ -167,7 +169,7 @@ impl<'a> RecordingWorld<'a> {
     /// up, recording the lookup.
     fn path(&self, id: FileId) -> FileResult<PathBuf> {
         match id.root() {
-            VirtualRoot::Project => Ok(self.root.join(id.vpath().get_without_slash())),
+            VirtualRoot::Project => self.roots.resolve_tracked(id, self.rec),
             VirtualRoot::Package(spec) => {
                 let mut located = self.located.lock().unwrap();
                 let root = located.entry(spec.clone()).or_insert_with(|| {

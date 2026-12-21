@@ -79,7 +79,7 @@
     #html.div(class: "journey-result", {
       context html.div(
         class: "journey-browser " + class,
-        html.iframe(src: document(output: auto)[
+        html.iframe(src: document(output: auto, kind: "example")[
           #result
         ].url()),
       )

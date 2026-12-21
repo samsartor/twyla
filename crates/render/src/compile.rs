@@ -1,7 +1,7 @@
 //! Twyla's version typst's `compile` / `compile_impl` fixed-point loop,
 //! plus twyla's per-document metadata harvest.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -12,8 +12,8 @@ use indicatif::MultiProgress;
 use typst::World;
 use typst::diag::{HintedString, Severity, SourceDiagnostic, SourceResult, StrResult, Warned};
 use typst::foundations::{
-    BundlePath, Content, Context, Dynamic, IntoValue, Label, NativeElement, Output, Selector,
-    SequenceElem, Smart, Str, StyleChain, StyledElem, Styles, Target, TargetElem, Value,
+    Args, BundlePath, Content, Context, Dynamic, IntoValue, Label, Module, NativeElement, Output,
+    Selector, SequenceElem, Smart, Str, StyleChain, StyledElem, Styles, Target, TargetElem, Value,
 };
 use typst::syntax::{FileId, Span, VirtualPath};
 use typst_bundle::Bundle;
@@ -55,10 +55,11 @@ pub struct CompiledBundle {
 
 /// Compile `pages` into a [`Bundle`] *and* harvest each page's twyla
 /// `document` metadata. Each source is evaluated exactly once; that single
-/// eval feeds both the relayout loop and the harvest.
+/// eval feeds both the harvest, `{kind}-template` wrapping, and relayout loop.
 pub fn compile_bundle(
     ctx: &TwylaContext,
     world: &dyn World,
+    template: &Module,
     sources: &[FileId],
     resolver: &mut Resolver,
     progress: &MultiProgress,
@@ -68,6 +69,7 @@ pub fn compile_bundle(
     let output = compile_bundle_impl(
         ctx,
         world.track(),
+        template,
         traced.track(),
         &mut sink,
         sources,
@@ -82,9 +84,17 @@ pub fn compile_bundle(
     }
 }
 
+/// A harvested file page together with its template-wrapped body.
+struct WrappedFile {
+    doc: ResolvedDocument,
+    wrapped: Content,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compile_bundle_impl(
     ctx: &TwylaContext,
     world: Tracked<dyn World + '_>,
+    template: &Module,
     traced: Tracked<Traced>,
     sink: &mut Sink,
     sources: &[FileId],
@@ -106,19 +116,50 @@ fn compile_bundle_impl(
         route: Route::default(),
     };
 
-    // Evaluate each file once and harvest its (documents-independent) `#set
-    // document` metadata. Eval is fixed for the whole compile — the relayout
-    // loop below only re-*realizes*. Inline / `#context` `document(..)` calls
-    // inside these bodies are discovered later, via the sink, during that render
-    // — not here (so they ride the same pass as asset resolution).
+    // Evaluate each file once, harvest its (documents-independent) `#set
+    // document` metadata, and apply the matching `{kind}-template(body)`
+    // outer wrapper. Eval and file wrapping are fixed for the whole compile —
+    // the relayout loop below only re-*realizes*. Inline / `#context`
+    // `document(..)` calls inside these bodies are discovered later, via the
+    // sink, during that render — not here (so they ride the same pass as asset
+    // resolution).
     let bar = progress::phase(progress, "eval", Some(sources.len()));
-    let evaled = engine.parallelize(sources, |engine, id| {
+    let evaled = engine.parallelize(sources, |engine, id| -> SourceResult<WrappedFile> {
         let body = eval_file(engine, *id)?;
-        let harvested = harvest_metadata(ctx, engine, *id, body);
+        let (doc, has_extra) = harvest_metadata(ctx, engine, *id, body)?;
+        // The wrapper sees final metadata. The original body starts with
+        // filename defaults, then its own set rules take effect in order.
+        let mut initial = Styles::new();
+        initial.set(TwylaDocument::title, None);
+        initial.set(TwylaDocument::date, None);
+        initial.set(TwylaDocument::description, None);
+        initial.set(
+            TwylaDocument::kind,
+            Smart::Custom(ctx.default_kind(id.vpath().get_with_slash()).into()),
+        );
+        initial.set(TwylaDocument::extra, Value::Dict(Default::default()));
+        initial.set(TwylaDocument::draft, false);
+        initial.set(TwylaDocument::redirect, None);
+        initial.set(TwylaDocument::redirect_status, RedirectStatus(302));
+        let wrapped = apply_template(
+            engine,
+            template,
+            &doc,
+            doc.body.clone().styled_with_map(initial),
+        )?;
         bar.inc(1);
-        harvested
+        // Omitted extra stays None in the listing, while the Typst field
+        // defaults to an empty dictionary. Explicit none must survive.
+        let mut styles = metadata_styles(&doc);
+        if !has_extra {
+            styles.set(TwylaDocument::extra, Value::Dict(Default::default()));
+        }
+        Ok(WrappedFile {
+            doc,
+            wrapped: wrapped.styled_with_map(styles),
+        })
     });
-    let mut files: Vec<ResolvedDocument> = Vec::new();
+    let mut files: Vec<WrappedFile> = Vec::new();
     for res in evaled {
         files.push(res?);
     }
@@ -126,12 +167,14 @@ fn compile_bundle_impl(
 
     // One fixed point: typst introspection, asset resolution, and document
     // discovery all converge together (see [`compile_bundle_loop`]).
-    let bundle = compile_bundle_loop(ctx, world, traced, sink, &files, resolver, progress)?;
+    let bundle = compile_bundle_loop(
+        ctx, world, template, traced, sink, &files, resolver, progress,
+    )?;
 
     // Every page (file pages first, then discovered inline documents — both
     // already `ResolvedDocument`s) and every emittable asset, as the flat lists
     // render iterates.
-    let mut pages: Vec<ResolvedDocument> = files;
+    let mut pages: Vec<ResolvedDocument> = files.into_iter().map(|f| f.doc).collect();
     pages.extend(resolver.documents().cloned());
     let assets: Vec<(String, Arc<ResolvedAsset>)> = resolver.emittable_assets().collect();
     let companions = resolver.read_only_file_companions();
@@ -141,6 +184,54 @@ fn compile_bundle_impl(
         assets,
         companions,
     })
+}
+
+/// Apply the exact `{resolved-kind}-template(body)` export from `template` as
+/// an outer wrapper around `body`.
+///
+/// - Missing export: leave `body` unchanged (no fallback to `page-template`).
+/// - Matched non-function: compilation error pointing at the binding.
+/// - Matched function: call via Typst with native diagnostics.
+fn apply_template(
+    engine: &mut Engine,
+    template: &Module,
+    doc: &ResolvedDocument,
+    body: Content,
+) -> SourceResult<Content> {
+    let export_name = eco_format!("{}-template", doc.kind);
+    let Some(binding) = template.scope().get(&export_name) else {
+        return Ok(body);
+    };
+    let span = binding.span();
+    let func = match binding.read() {
+        Value::Func(func) => func.clone(),
+        other => {
+            return Err(eco_vec![
+                SourceDiagnostic::error(
+                    span,
+                    eco_format!(
+                        "expected `{export_name}` in template to be a function, found {}",
+                        other.ty()
+                    ),
+                )
+                .with_hint(eco_format!(
+                    "matched page `/{}` with kind `{}`",
+                    doc.output,
+                    doc.kind
+                ))
+            ]);
+        }
+    };
+    let call_span = if !span.is_detached() {
+        span
+    } else {
+        doc.span.0
+    };
+    let args = Args::new(call_span, [body]);
+    let value = func.call(engine, Context::none().track(), args)?;
+    value
+        .cast::<Content>()
+        .map_err(|err| hinted_error(call_span, err))
 }
 
 /// Evaluate a single content file into its body content. Mirrors the eval
@@ -302,12 +393,14 @@ impl Introspector for TwylaIntrospector {
 /// introspector catches exactly as it catches an unstable counter. So there is
 /// no separate "assets settled" / "documents settled" bookkeeping — the comemo
 /// constraint is the whole convergence criterion.
+#[allow(clippy::too_many_arguments)]
 fn compile_bundle_loop(
     ctx: &TwylaContext,
     world: Tracked<dyn World + '_>,
+    template: &Module,
     traced: Tracked<Traced>,
     sink: &mut Sink,
-    files: &[ResolvedDocument],
+    files: &[WrappedFile],
     resolver: &mut Resolver,
     progress: &MultiProgress,
 ) -> SourceResult<Bundle> {
@@ -323,7 +416,7 @@ fn compile_bundle_loop(
     let file_docs: Arc<Vec<Value>> = Arc::new(
         files
             .iter()
-            .map(|doc| doc.to_dict(ctx).into_value())
+            .map(|file| file.doc.to_dict(ctx).into_value())
             .collect(),
     );
 
@@ -339,12 +432,40 @@ fn compile_bundle_loop(
         ctx: ctx.clone(),
     };
     let mut history: Vec<TwylaIntrospector> = Vec::new();
+    // Cache wrapped inline document bodies by `(output, kind, body_hash)` so
+    // each distinct discovered inline body is wrapped at most once across
+    // fixed-point iterations without ever double-wrapping or mutating the
+    // unwrapped `ResolvedDocument` used for convergence comparisons.
+    let mut wrapped_inline: HashMap<(String, EcoString, u128), Content> = HashMap::new();
     let mut document: Bundle;
 
     loop {
-        // Content = file pages + the inline documents, each routed
-        // to its own bundle output, as of the last discovery pass.
-        let content = build_content(files, resolver);
+        // Wrap any newly discovered (or body-updated) inline documents once,
+        // routing template warnings straight to the parent sink so they aren't
+        // lost when an intermediate iteration doesn't converge.
+        {
+            let empty_intro = EmptyIntrospector;
+            let mut wrap_engine = Engine {
+                library,
+                world,
+                introspector: Protected::new(empty_intro.track()),
+                traced,
+                sink: sink.track_mut(),
+                route: Route::default(),
+            };
+            for doc in resolver.documents() {
+                let key = inline_wrap_key(doc);
+                if let std::collections::hash_map::Entry::Vacant(slot) = wrapped_inline.entry(key) {
+                    let wrapped =
+                        apply_template(&mut wrap_engine, template, doc, doc.body.clone())?;
+                    slot.insert(wrapped);
+                }
+            }
+        }
+
+        // Content = file pages + the inline documents, each wrapped once and
+        // routed to its own bundle output, as of the last discovery pass.
+        let content = build_content(files, resolver, &wrapped_inline);
         // The inline documents that content was built from: if this pass
         // collects different ones (a body that captured a value that has
         // since changed), the bundle rendered stale bodies, and must be
@@ -594,7 +715,7 @@ struct Harvest {
     date: Option<typst::foundations::Datetime>,
     description: Option<Content>,
     kind: Option<EcoString>,
-    extra: Value,
+    extra: Option<Value>,
     draft: bool,
     redirect: Option<Redirect>,
     redirect_status: RedirectStatus,
@@ -608,7 +729,7 @@ impl Default for Harvest {
             date: None,
             description: None,
             kind: None,
-            extra: Value::None,
+            extra: None,
             draft: false,
             redirect: None,
             redirect_status: RedirectStatus(302),
@@ -634,7 +755,7 @@ impl Harvest {
             self.kind = cs.get_cloned(TwylaDocument::kind).custom();
         }
         if cs.has(TwylaDocument::extra) {
-            self.extra = cs.get_cloned(TwylaDocument::extra);
+            self.extra = Some(cs.get_cloned(TwylaDocument::extra));
         }
         self.draft = cs.get(TwylaDocument::draft);
         if cs.has(TwylaDocument::redirect) {
@@ -667,7 +788,7 @@ fn harvest_metadata(
     engine: &mut Engine,
     id: FileId,
     body: Content,
-) -> SourceResult<ResolvedDocument> {
+) -> SourceResult<(ResolvedDocument, bool)> {
     let base = StyleChain::new(&engine.library.styles);
     let target = TargetElem::target.set(Target::Bundle).wrap();
     let styles = base.chain(&target);
@@ -712,6 +833,7 @@ fn harvest_metadata(
     // An explicit `output` is resolved relative to the source's folder stem
     // (leading `/` = bundle root); an `auto` output derives from the source path.
     let source = id.vpath().get_with_slash();
+    let has_extra = extra.is_some();
     let mut doc = ResolvedDocument {
         output: String::new(),
         title,
@@ -719,7 +841,7 @@ fn harvest_metadata(
         description,
         kind: kind
             .unwrap_or_else(|| EcoString::from(ctx.default_kind(id.vpath().get_with_slash()))),
-        extra,
+        extra: extra.unwrap_or(Value::None),
         draft,
         redirect,
         redirect_status,
@@ -750,54 +872,51 @@ fn harvest_metadata(
         DocumentOutput::Auto => ctx.default_document_output(source),
     };
     doc.output = output;
-    Ok(doc)
+    Ok((doc, has_extra))
 }
 
-/// The bundle content for the current loop iteration: each file body wrapped as
-/// its own routed document, plus each discovered document as a sibling.
-fn build_content(files: &[ResolvedDocument], resolver: &Resolver) -> Content {
+fn inline_wrap_key(doc: &ResolvedDocument) -> (String, EcoString, u128) {
+    (
+        doc.output.clone(),
+        doc.kind.clone(),
+        typst_utils::hash128(&doc.body),
+    )
+}
+
+/// The bundle content for the current loop iteration: each template-wrapped
+/// file page styled with its resolved metadata and routed to its own document,
+/// plus each discovered inline document styled and wrapped the same way.
+fn build_content(
+    files: &[WrappedFile],
+    resolver: &Resolver,
+    wrapped_inline: &HashMap<(String, EcoString, u128), Content>,
+) -> Content {
     let mut bodies = Vec::new();
-    for doc in files {
-        // Re-apply the *derived* output onto the page body so the page can read
-        // it back (`#context document.output`). Without this the page sees only
-        // the `auto` default — the derivation happens Rust-side in
-        // `harvest_metadata` and never reaches the chain. The page's other
-        // metadata is already on the chain (its own `#set document(..)`), so —
-        // unlike `discovered_sibling` — only `output` is re-applied.
-        //
-        // The field is shown in root-absolute (`/`-prefixed) form — the
-        // user-presentation boundary — while routing (`wrap_document`) and dedup
-        // keep the no-slash `doc.output`. The slashed value still anchors
-        // relative child `document(output:)` paths: `resolve_output` skips the
-        // empty leading segment.
-        let mut styles = Styles::new();
-        styles.set(
-            TwylaDocument::output,
-            DocumentOutput::Fixed(present_output(&doc.output).into()),
-        );
-        bodies.push(wrap_document(
-            &doc.output,
-            doc.body.clone().styled_with_map(styles),
-        ));
+    for file in files {
+        bodies.push(wrap_document(&file.doc.output, file.wrapped.clone()));
     }
     for doc in resolver.documents() {
-        bodies.push(discovered_sibling(doc));
+        let wrapped = wrapped_inline
+            .get(&inline_wrap_key(doc))
+            .expect("inline document wrapped before build_content");
+        bodies.push(discovered_sibling(doc, wrapped));
     }
     Content::sequence(bodies)
 }
 
 /// Wrap a discovered document as a routed sibling, re-applying its metadata to
-/// the body as a style map so `#context document.*` resolves inside it exactly
-/// as on a full-file page.
-fn discovered_sibling(doc: &ResolvedDocument) -> Content {
+/// the template-wrapped body as a style map so `#context document.*` resolves
+/// inside both the template and the body exactly as on a full-file page.
+fn discovered_sibling(doc: &ResolvedDocument, wrapped: &Content) -> Content {
     wrap_document(
         &doc.output,
-        doc.body.clone().styled_with_map(metadata_styles(doc)),
+        wrapped.clone().styled_with_map(metadata_styles(doc)),
     )
 }
 
 /// Every twyla `document` field of `doc` as a style map, so `#context
-/// document.*` reads them back on a body that doesn't set them itself.
+/// document.*` reads them back on a body (or outer template wrapper) that
+/// doesn't set them itself.
 fn metadata_styles(doc: &ResolvedDocument) -> Styles {
     let mut styles = Styles::new();
     // Shown in root-absolute form (user-presentation boundary); routing and

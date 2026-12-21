@@ -1,50 +1,11 @@
-// test_site shared primitives.
+// test_site template entry point.
 //
-// Deliberately independent of ~/Src/site's templates — test_site exists
-// to prove twyla's primitives (bundle routing, sys.inputs.base_url,
-// raw-html) work for a site that is NOT samsartor.com.
-// Anything here that looks like a twyla feature (post enumeration,
-// heading slugs) is author-side typst, exercised end-to-end.
+// Automatically loaded by twyla (`templates/lib.typ`) and exposed to content
+// pages as the global `template` module. Exports `root-template` (for
+// `content/main.typ`) and `post-template` (for `kind: "post"` pages); leaf
+// `"page"` fixtures intentionally have no `page-template` so they stay
+// unwrapped.
 
-// Project base URL, injected by twyla via `sys.inputs.base_url`
-// (`--base-url` / `TWYLA_BASE_URL`). Unset → empty → relative URLs.
-#let base-url = sys.inputs.at("base_url", default: "")
-
-#let format-date(d) = d.display("[year]-[month]-[day]")
-
-// Plain-text of arbitrary heading content, for slug derivation.
-#let text-of(body) = {
-  if type(body) == str { body }
-  else if body.has("text") { body.text }
-  else if body.has("children") { body.children.map(text-of).join("") }
-  else if body.has("body") { text-of(body.body) }
-  else { "" }
-}
-
-// "Hybrid Mode!" -> "hybrid-mode". Matches the form typst-html derives
-// for label-based intra-doc links, so `#link(<lbl>)` resolves to `#slug`.
-#let slugify(s) = {
-  let out = lower(s)
-  out = out.replace(regex("[^a-z0-9]+"), "-")
-  out.trim("-")
-}
-
-// Inline an SVG colocated under content/, exercising both `read()` and
-// the `raw-html` builtin. (The same file is also copied as a colocated asset
-// by `twyla build`.)
-#let inline-svg(asset) = html.div(
-  class: "figure",
-  raw-html(read("/content/" + asset)),
-)
-
-// Shared show/set rules: smart quotes, external-link target, and the
-// heading auto-slugifier (`= Heading` -> `<hN id="heading">`).
-#let apply-base-rules(body) = {
-  set smartquote(enabled: true)
-  show heading: it => {
-    let level = it.depth
-    let slug = slugify(text-of(it.body))
-    html.elem("h" + str(level), attrs: (id: slug), it.body)
-  }
-  body
-}
+#import "helpers.typ": *
+#import "home.typ": home-template as root-template, post-list
+#import "page.typ": page-template as post-template

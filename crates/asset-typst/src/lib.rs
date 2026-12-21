@@ -55,6 +55,7 @@ use twyla_core::asset::{ASSET_PENDING, Built, StableFileId, sha256};
 use twyla_core::emit::Emit;
 use twyla_core::ledger::DepRecorder;
 use twyla_core::packages::RecordingWorld;
+use twyla_core::template::FileRoots;
 use typst::{Library, LibraryExt, World};
 use typst_html::HtmlDocument;
 use typst_kit::packages::SystemPackages;
@@ -228,7 +229,7 @@ impl TypstSpec {
 pub fn build(
     world: Tracked<dyn World + '_>,
     spec: &TypstSpec,
-    root: &Path,
+    roots: FileRoots<'_>,
     packages: &SystemPackages,
     span: Span,
     rec: &DepRecorder,
@@ -270,7 +271,7 @@ pub fn build(
         stock_library(),
         main_id,
         main_src,
-        root,
+        roots,
         packages,
         rec,
     );
@@ -587,7 +588,7 @@ mod tests {
         let raw = build(
             (&world as &dyn World).track(),
             &TypstSpec::new(TypstInput::File(id), Format::Svg, 0, false),
-            &root,
+            FileRoots::project_only(&root),
             &packages,
             Span::detached(),
             &rec,
@@ -609,7 +610,7 @@ mod tests {
         let minified = build(
             (&world as &dyn World).track(),
             &TypstSpec::new(TypstInput::File(id), Format::Svg, 0, true),
-            &root,
+            FileRoots::project_only(&root),
             &packages,
             Span::detached(),
             &rec,
@@ -634,7 +635,7 @@ mod tests {
         let err = build(
             (&world as &dyn World).track(),
             &TypstSpec::new(TypstInput::Content(content), Format::Html, 0, false),
-            &root,
+            FileRoots::project_only(&root),
             &packages,
             Span::detached(),
             &rec,

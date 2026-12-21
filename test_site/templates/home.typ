@@ -1,6 +1,6 @@
 // test_site home template.
 // 
-#import "/templates/lib.typ": (
+#import "helpers.typ": (
   base-url,
   format-date,
   text-of,

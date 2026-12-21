@@ -15,13 +15,12 @@
 //! `id` was requested — that contract can't be met without parsing, so it's an
 //! error.
 
-use std::path::Path;
-
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
 use svgm_core::ast::{Attribute, Document, NodeKind};
 use twyla_core::asset::{AssetSource, Built, sha256};
 use twyla_core::emit::Emit;
 use twyla_core::ledger::DepRecorder;
+use twyla_core::template::FileRoots;
 use typst_library::diag::{SourceDiagnostic, SourceResult};
 use typst_library::foundations::{AutoValue, Bytes, NoneValue, cast};
 use typst_syntax::Span;
@@ -63,7 +62,7 @@ pub struct SvgSpec {
 /// `asset.svg(minify: false)` degenerates to a fingerprinted copy.
 pub fn build(
     spec: &SvgSpec,
-    root: &Path,
+    roots: FileRoots<'_>,
     span: Span,
     rec: &DepRecorder,
     warnings: &mut Vec<SourceDiagnostic>,
@@ -72,7 +71,9 @@ pub fn build(
     // bytes directly — same split as `image::build`.
     let (stem, bytes) = match &spec.source {
         AssetSource::File(file) => {
-            let on_disk = root.join(file.vpath().get_without_slash());
+            let on_disk = roots
+                .resolve_tracked(*file, rec)
+                .map_err(|err| err_at(span, err))?;
             let bytes = rec.read(&on_disk).map_err(|err| err_at(span, err))?;
             let stem = on_disk
                 .file_stem()
@@ -241,7 +242,7 @@ mod tests {
                 minify: true,
                 id: SvgId::Fixed("icon".into()),
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
             &mut warnings,
@@ -267,7 +268,7 @@ mod tests {
                 minify: false,
                 id: SvgId::Auto,
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
             &mut warnings,
@@ -294,7 +295,7 @@ mod tests {
                 minify: true,
                 id: SvgId::None,
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
             &mut warnings,
@@ -310,7 +311,7 @@ mod tests {
                 minify: true,
                 id: SvgId::Auto,
             },
-            &root,
+            FileRoots::project_only(&root),
             Span::detached(),
             &rec,
             &mut warnings,

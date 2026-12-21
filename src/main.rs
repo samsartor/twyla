@@ -45,18 +45,25 @@ struct Cli {
 }
 
 /// Common project-resolution args. Flattened into every subcommand
-/// that operates on a twyla project. Today: `--root` and
-/// `--base-url`. Future: a `--config <PATH>` for a `twyla.toml`.
+/// that operates on a twyla project (`serve`, `build`, `convert`).
 #[derive(Args, Clone, Debug)]
 struct ContextArgs {
     /// Project root. Defaults to the current directory.
     #[arg(long, env = "TWYLA_ROOT", global = true)]
     root: Option<PathBuf>,
-    /// Base URL (origin + optional path prefix). Required by `check`
-    /// for anchor-link rewriting; optional elsewhere until typst-side
-    /// asset URLs land.
+    /// Base URL (origin + optional path prefix). Required by `convert`
+    /// for anchor-link rewriting and link auditing.
     #[arg(long, env = "TWYLA_BASE_URL", global = true)]
     base_url: Option<String>,
+    /// Template directory or Git remote (`remote[#ref][:subdir]`).
+    /// Defaults to `<root>/templates` when `<root>/templates/lib.typ` exists;
+    /// local paths resolve relative to the current directory.
+    #[arg(long, env = "TWYLA_TEMPLATE", global = true)]
+    template: Option<String>,
+    /// Re-fetch a remote `--template` even when a matching cached checkout
+    /// exists under `.twyla/templates/`. Ignored for local/implicit templates.
+    #[arg(long, global = true)]
+    update_template: bool,
     /// Expose the `twyla-reflect` module so documents can introspect twyla's
     /// native builtins (used to build twyla's own reference site). Off by
     /// default; the normal site build never sees it.
@@ -72,11 +79,15 @@ impl ContextArgs {
     /// Resolve into a [`TwylaContext`]. Falls back to cwd when `--root`
     /// is absent; verifies `content/` exists before returning so
     /// downstream errors are about real problems rather than wrong cwd.
+    /// When `--template` is given, resolves the local directory (relative to
+    /// cwd) or remote Git checkout once up front (never refreshed per watch
+    /// rebuild).
     fn resolve(self) -> Result<TwylaContext, String> {
+        let cwd =
+            std::env::current_dir().map_err(|e| format!("cannot read current directory: {e}"))?;
         let root = match self.root {
             Some(p) => p,
-            None => std::env::current_dir()
-                .map_err(|e| format!("cannot read current directory: {e}"))?,
+            None => cwd.clone(),
         };
         let mut ctx = TwylaContext::new(&root, self.base_url)?;
         ctx.reflect = self.reflect;
@@ -87,6 +98,11 @@ impl ContextArgs {
                  the project root, or pass --root <PATH>.",
                 ctx.root.display(),
             ));
+        }
+        if let Some(spec) = self.template.as_deref() {
+            let dir =
+                twyla::core::template::resolve_template(&ctx, spec, &cwd, self.update_template)?;
+            ctx.template = Some(dir);
         }
         Ok(ctx)
     }

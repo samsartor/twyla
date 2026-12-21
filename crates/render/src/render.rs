@@ -11,9 +11,10 @@ use crate::output::{OutputAsset, OutputCompanion, OutputGenerated};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::{fmt, fs, io};
 
+use comemo::Track;
 use iddqd::IdHashMap;
 use indicatif::MultiProgress;
 
@@ -32,9 +33,13 @@ use typst_kit::files::{FileLoader, FileStore};
 use typst_kit::fonts::FontStore;
 use typst_kit::packages::SystemPackages;
 use typst_library::Feature;
+use typst_library::engine::{Route, Sink, Traced};
 
 use twyla_core::fs::{ChangedPaths, Stamp};
 use twyla_core::ledger::{self, Dep};
+use twyla_core::template::{
+    FileRoots, external_template_entry_id, implicit_template_entry_id, strip_template_prefix,
+};
 
 use crate::compile::CompiledBundle;
 use crate::progress;
@@ -196,7 +201,12 @@ fn emit_warnings(world: &dyn DiagnosticWorld, warnings: &[SourceDiagnostic]) {
 pub struct RenderWorld {
     pub(crate) ctx: TwylaContext,
     pub(crate) main_id: FileId,
+    /// Base Twyla stdlib (without the `template` module), used to evaluate the
+    /// template entry point so it can never bootstrap itself recursively.
     pub(crate) library: LazyHash<Library>,
+    /// Cached content library with the evaluated `template` module bound in
+    /// global scope, reused across watch rebuilds while the module is unchanged.
+    content_library_cache: Mutex<Option<(Module, Arc<LazyHash<Library>>)>>,
     pub(crate) fonts: FontStore,
     pub(crate) files: FileStore<TwylaLoader>,
     /// Where to draw a progress line during compiles: hidden by default; the
@@ -230,6 +240,7 @@ impl RenderWorld {
 
         let loader = TwylaLoader {
             root: ctx.root.clone(),
+            template_root: ctx.template.clone(),
             observed: Mutex::new(Vec::new()),
             unchanged: Mutex::new(HashMap::new()),
             packages: system_packages(&ctx),
@@ -256,10 +267,97 @@ impl RenderWorld {
             ctx,
             main_id,
             library: LazyHash::new(library),
+            content_library_cache: Mutex::new(None),
             progress: progress::hidden(),
             fonts,
             files: FileStore::new(loader),
         })
+    }
+
+    /// Evaluate the active template's `lib.typ` against the base Twyla library
+    /// (without `template` in scope, avoiding recursive bootstrap) and return
+    /// its exports as an actual Typst module named `template`.
+    ///
+    /// - Explicit `--template <dir>`: loads `/__twyla_template__/lib.typ` and
+    ///   errors if missing, unreadable, or invalid.
+    /// - Implicit mode (`ctx.template` is `None`): probes
+    ///   `<root>/templates/lib.typ` (recording the probe so watch mode notices
+    ///   appearance/removal) and returns an empty `template` module when absent.
+    fn evaluate_template(&self) -> Result<Module, RenderError> {
+        let entry_id = match &self.ctx.template {
+            Some(dir) => {
+                let id = external_template_entry_id();
+                match self.source(id) {
+                    Ok(_) => Some(id),
+                    Err(FileError::NotFound(_)) => {
+                        return Err(setup_err(format!(
+                            "template `{}` is missing `lib.typ`",
+                            dir.display()
+                        )));
+                    }
+                    Err(err) => {
+                        return Err(setup_err(format!(
+                            "cannot load template `{}`: {err}",
+                            dir.display()
+                        )));
+                    }
+                }
+            }
+            None => {
+                let lib_path = self.ctx.templates_dir().join("lib.typ");
+                let (dep, meta) = ledger::observe_probe(&lib_path);
+                self.files.loader().record(dep);
+                if meta.is_some_and(|m| m.is_file()) {
+                    Some(implicit_template_entry_id())
+                } else {
+                    None
+                }
+            }
+        };
+
+        let Some(entry_id) = entry_id else {
+            return Ok(Module::new("template", Scope::new()));
+        };
+
+        let source = self.source(entry_id).map_err(|err| {
+            setup_err(format!(
+                "cannot load template `{}`: {err}",
+                self.name(entry_id)
+            ))
+        })?;
+        let traced = Traced::default();
+        let mut sink = Sink::new();
+        let evaluated = typst_eval::eval(
+            (self as &dyn World).track(),
+            &self.library,
+            traced.track(),
+            sink.track_mut(),
+            Route::default().track(),
+            &source,
+        );
+        let warnings = sink.warnings();
+        self.progress.suspend(|| emit_warnings(self, &warnings));
+        let module = evaluated.map_err(|errors| compile_err(self, &errors))?;
+        Ok(Module::new("template", module.scope().clone()))
+    }
+
+    /// Return the content library with `template` bound to `template_module`,
+    /// reusing the cached `LazyHash<Library>` when the module is unchanged.
+    fn content_library(&self, template_module: &Module) -> Arc<LazyHash<Library>> {
+        let mut cache = self.content_library_cache.lock().unwrap();
+        if let Some((cached_mod, cached_lib)) = cache.as_ref()
+            && cached_mod == template_module
+        {
+            return Arc::clone(cached_lib);
+        }
+        let mut library = (*self.library).clone();
+        library.global.scope_mut().bind(
+            "template".into(),
+            Binding::detached(Value::Module(template_module.clone())),
+        );
+        let library = Arc::new(LazyHash::new(library));
+        *cache = Some((template_module.clone(), Arc::clone(&library)));
+        library
     }
 
     /// Every file load (project or package, successful or not) since the
@@ -326,6 +424,13 @@ impl RenderWorld {
         if let Some(err) = &scan.error {
             return Err(setup_err(err.clone()));
         }
+
+        let template_module = self.evaluate_template()?;
+        let content_world = ContentWorld {
+            world: self,
+            library: self.content_library(&template_module),
+        };
+
         let fileids: Vec<_> = scan
             .pages
             .iter()
@@ -337,8 +442,14 @@ impl RenderWorld {
                 ))
             })
             .collect();
-        let Warned { output, warnings } =
-            crate::compile::compile_bundle(&self.ctx, self, &fileids, resolver, &self.progress);
+        let Warned { output, warnings } = crate::compile::compile_bundle(
+            &self.ctx,
+            &content_world,
+            &template_module,
+            &fileids,
+            resolver,
+            &self.progress,
+        );
         // Diagnostics can point into files only an asset build loaded (an
         // `asset.typst` sub-document): render those from the build's sources.
         let diag_world = DiagWorld {
@@ -667,6 +778,7 @@ fn load_fonts() -> FontStore {
 /// load into the ledger as it happens.
 pub(crate) struct TwylaLoader {
     root: PathBuf,
+    template_root: Option<PathBuf>,
     /// Every load since the last [`RenderWorld::take_loads`], stamped (and
     /// hashed — the file is in memory anyway) at load time, including failed
     /// ones (so a missing import is polled until it appears). The dev server
@@ -691,7 +803,16 @@ pub(crate) struct TwylaLoader {
 impl FileLoader for TwylaLoader {
     fn load(&self, id: FileId) -> FileResult<Bytes> {
         let path = match id.root() {
-            VirtualRoot::Project => self.root.join(id.vpath().get_without_slash()),
+            VirtualRoot::Project => {
+                let rec = ledger::DepRecorder::new();
+                FileRoots::new(&self.root, self.template_root.as_deref())
+                    .resolve_tracked(id, &rec)
+                    .inspect_err(|_| {
+                        for dep in rec.take() {
+                            self.record(dep);
+                        }
+                    })?
+            }
             VirtualRoot::Package(spec) => {
                 locate_package(&self.packages, spec, &mut |dep| self.record(dep))?
                     .resolve(id.vpath())?
@@ -754,6 +875,38 @@ impl TwylaLoader {
     }
 }
 
+/// World view used while compiling content pages: delegates all files, fonts,
+/// and dates to the parent [`RenderWorld`], while exposing the content library
+/// that carries the evaluated `template` module.
+struct ContentWorld<'a> {
+    world: &'a RenderWorld,
+    library: Arc<LazyHash<Library>>,
+}
+
+impl World for ContentWorld<'_> {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+    fn book(&self) -> &LazyHash<FontBook> {
+        self.world.book()
+    }
+    fn main(&self) -> FileId {
+        self.world.main()
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        self.world.source(id)
+    }
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        self.world.file(id)
+    }
+    fn font(&self, index: usize) -> Option<Font> {
+        self.world.font(index)
+    }
+    fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
+        self.world.today(offset)
+    }
+}
+
 /// The world diagnostics are rendered against: the live [`RenderWorld`],
 /// except for the files asset builds loaded themselves
 /// ([`Resolver::diag_sources`]), which are served from the sources captured
@@ -807,7 +960,15 @@ impl DiagnosticWorld for RenderWorld {
     fn name(&self, id: FileId) -> String {
         let vpath = id.vpath().get_without_slash();
         match id.root() {
-            VirtualRoot::Project => vpath.to_string(),
+            VirtualRoot::Project => {
+                if self.ctx.template.is_some()
+                    && let Some(sub) = strip_template_prefix(vpath)
+                {
+                    format!("<template>/{sub}")
+                } else {
+                    vpath.to_string()
+                }
+            }
             VirtualRoot::Package(spec) => format!("{spec}/{vpath}"),
         }
     }
