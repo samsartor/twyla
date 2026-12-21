@@ -235,7 +235,7 @@ fn dynamic_imports_become_companion_chunks_and_static_ones_preload() {
     let (ctx, _dir) = project(&[
         (
             "content/main.typ",
-            &page("asset.js(\"/js/main.js\", minify: false)"),
+            &format!("{}\n#app", page("asset.js(\"/js/main.js\", minify: false)")),
         ),
         (
             "js/main.js",
@@ -276,12 +276,43 @@ fn dynamic_imports_become_companion_chunks_and_static_ones_preload() {
         page.contains(&format!("PRE /{common}")),
         "common not preloaded:\n{page}"
     );
+    let preload = format!(r#"<link rel="modulepreload" href="/{common}">"#);
+    let script = format!(
+        r#"<script type="module" src="/{}">"#,
+        key(&outputs, "assets/main-")
+    );
+    assert_eq!(page.matches("modulepreload").count(), 1, "{page}");
+    assert!(
+        page.split_once(&preload)
+            .is_some_and(|(_, rest)| rest.contains(&script)),
+        "{page}"
+    );
     for dynamic in [&deep, &lazy_a, &lazy_b] {
         assert!(
             !page.contains(dynamic.as_str()),
             "{dynamic} preloaded:\n{page}"
         );
     }
+}
+
+#[test]
+fn bare_iife_renders_classic_script() {
+    let (ctx, _dir) = project(&[
+        (
+            "content/main.typ",
+            r#"#set asset.js(format: "iife")
+        #asset.js("/app.js")"#,
+        ),
+        ("app.js", "console.log(42)"),
+    ]);
+    let outputs = compile(&ctx).unwrap();
+    let page = html(&outputs);
+    let src = key(&outputs, "assets/app-");
+    assert!(
+        page.contains(&format!(r#"<script src="/{src}">"#)),
+        "{page}"
+    );
+    assert!(!page.contains("modulepreload"), "{page}");
 }
 
 /// Two entries in separate builds (different `define`s, so different

@@ -22,8 +22,8 @@ live in ordinary Typst files under `templates/`.
 Non-HTML resources (images, SVGs, Sass/SCSS, JS/TS bundles, standalone Typst
 outputs such as PDFs or diagrams, and verbatim files) go through the
 #link(<asset>)[`asset`] module. Assets are content-addressed, built in parallel,
-cached on disk, and resolved contextually to fingerprinted URLs or inlined
-bytes.
+cached on disk, and either placed directly in content to render default HTML or
+resolved contextually to fingerprinted URLs or inlined bytes.
 
 During development, `twyla serve` tracks every Typst source, asset dependency,
 and content directory for incremental live reload. `twyla build` writes the

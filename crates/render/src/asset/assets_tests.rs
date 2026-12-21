@@ -989,9 +989,9 @@ fn set_rule_toggles_sass_minify() {
     );
 }
 
-/// A bare asset element left in markup emits the asset and renders nothing.
+/// A bare file asset left in markup emits the asset and renders nothing.
 #[test]
-fn bare_asset_in_markup_emits_and_vanishes() {
+fn bare_file_in_markup_emits_and_vanishes() {
     let (ctx, _dir) = site(&[
         (
             "content/main.typ",
@@ -1262,23 +1262,59 @@ fn typst_html_errors_when_outer_content_carries_a_nested_twyla_asset() {
     );
 }
 
-/// A bare `asset.typst(..)` left in markup emits and renders nothing.
 #[test]
-fn bare_typst_asset_emits_and_vanishes() {
-    let (ctx, _dir) = site(&[(
-        "content/main.typ",
-        "before #asset.typst(circle(), format: \"svg\", output: \"icon.svg\") after",
-    )]);
+fn bare_visual_assets_render_images_and_keep_output_paths() {
+    let (ctx, dir) = site(&[
+        (
+            "content/main.typ",
+            r#"
+            #set asset.image(width: 40)
+            #asset.image("photo.png", output: "small.png")
+            #asset.svg("logo.svg", output: "brand.svg")
+            #asset.typst(circle(), output: "icon.svg")
+            #asset.typst(circle(), format: "pdf", output: "download.pdf")
+        "#,
+        ),
+        (
+            "content/logo.svg",
+            r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#,
+        ),
+    ]);
+    std::fs::write(dir.path().join("content/photo.png"), png(100, 50)).unwrap();
     let (html, assets) = compile(&RenderWorld::new(&ctx).unwrap());
-    assert_eq!(assets.len(), 1, "got {assets:?}");
-    assert_eq!(assets[0].output_path, "icon.svg");
+    assert_eq!(assets.len(), 4);
+    assert_eq!(html.matches("<img ").count(), 3, "{html}");
+    for name in ["small.png", "brand.svg", "icon.svg"] {
+        assert!(
+            html.contains(&format!(r#"<img src="https://example.com/{name}""#)),
+            "{html}"
+        );
+    }
+    assert!(html.contains(r#"width="40" height="20""#), "{html}");
+    assert!(!html.contains("download.pdf"), "{html}");
+}
+
+#[test]
+fn bare_sass_inlines_compiled_css_and_emits_file() {
+    let (ctx, _dir) = site(&[
+        (
+            "content/main.typ",
+            r#"#asset.sass("theme.scss", output: "site.css")"#,
+        ),
+        ("content/theme.scss", "$size: 7px; a > b { margin: $size; }"),
+    ]);
+    let (html, assets) = compile(&RenderWorld::new(&ctx).unwrap());
+    assert_eq!(assets[0].output_path, "site.css");
+    let css = html
+        .split_once("<style>")
+        .unwrap()
+        .1
+        .split_once("</style>")
+        .unwrap()
+        .0;
     assert!(
-        html.contains("before") && html.contains("after"),
-        "missing text: {html}"
-    );
-    assert!(
-        !html.contains("icon.svg"),
-        "bare asset should render nothing: {html}"
+        css.contains('>') && css.contains("7px") && !css.contains("$size"),
+        "{html}"
     );
 }
 

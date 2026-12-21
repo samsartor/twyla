@@ -1,6 +1,6 @@
 //! `asset.svg` — Typst element binding and show rule for SVG assets.
 
-use super::{AssetInput, AssetSource, AssetSpec, OutputReq, emit_or_request, resolve_input};
+use super::{AssetInput, AssetSource, AssetSpec, OutputReq, resolve_input, show_asset};
 use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 use typst_library::loading::Encoding;
@@ -16,8 +16,17 @@ pub(crate) use twyla_asset_svg::{SvgId, SvgSpec, build};
 /// are settable with `#set asset.svg(..)`, which also applies to plain
 /// `#image(..)` calls for SVG files.
 ///
+/// Placing `#asset.svg(..)` directly in content emits the SVG file and renders
+/// `<img src="..">` (with `width` and `height` attributes when intrinsic
+/// dimensions are available). Use `.read()` with #link(<raw-html>)[`raw-html`]
+/// to inline `<svg>` markup or `.url()` for custom attributes or external `<use>`
+/// sprites.
+///
 /// ```example
-/// // Reference an external SVG sprite via <use href="url#id">:
+/// // Emit and render <img src=".."> directly:
+/// #asset.svg("icon.svg")
+///
+/// // Or reference an external SVG sprite via <use href="url#id">:
 /// #context {
 ///   let icon = asset.svg("icon.svg", id: auto)
 ///   raw-html(
@@ -124,10 +133,12 @@ pub fn spec_from_styles(source: AssetSource, styles: StyleChain) -> AssetSpec {
     })
 }
 
-/// Default show: a bare `asset.svg(..)` emits and renders nothing.
+/// Default show: a bare `asset.svg(..)` emits the SVG and renders
+/// `<img src="..">` (with `width`/`height` when available) on HTML targets.
 pub const SHOW_RULE: ShowFn<SvgAsset> = |elem, engine, styles| {
-    emit_or_request(
+    show_asset(
         engine,
+        styles,
         spec(elem, styles),
         elem.span(),
         output(elem, styles),

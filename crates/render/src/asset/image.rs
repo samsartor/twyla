@@ -1,7 +1,7 @@
 //! `asset.image` — Typst element binding and show rule for raster/vector image
 //! assets.
 
-use super::{AssetInput, AssetSource, AssetSpec, OutputReq, emit_or_request, resolve_input};
+use super::{AssetInput, AssetSource, AssetSpec, OutputReq, resolve_input, show_asset};
 use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 
@@ -19,16 +19,17 @@ pub(crate) use twyla_asset_image::{Filter, Fit, Format, ImageSpec, build};
 /// (`filter` is ignored).
 ///
 /// All optional fields are settable with `#set asset.image(..)`, which also
-/// applies to plain `#image(..)` calls for raster images. `.read()` defaults to
-/// `encoding: none` (raw `bytes`).
+/// applies to plain `#image(..)` calls for raster images. Placing
+/// `#asset.image(..)` directly in content emits the processed file and renders
+/// `<img src=".." width=".." height="..">` with its output pixel dimensions.
+/// Use `.url()` inside `#context` for custom attributes (such as `alt`).
+/// `.read()` defaults to `encoding: none` (raw `bytes`).
 ///
 /// ```example
-/// #context html.img(
-///   src: asset.image("audrey.jpg", width: 600, format: "webp", quality: 80).url(),
-///   alt: "Portrait",
-/// )
+/// // Emit and render <img src=".." width=".." height=".."> directly:
+/// #asset.image("audrey.jpg", width: 600, format: "webp", quality: 80)
 ///
-/// // Rasterize an SVG diagram to a 800px-wide PNG:
+/// // Or rasterize an SVG to PNG and pass custom <img> attributes via .url():
 /// #context html.img(
 ///   src: asset.image("icon.svg", width: 800, format: "png").url(),
 ///   alt: "Diagram",
@@ -150,10 +151,12 @@ fn image_spec(
     )?))
 }
 
-/// Default show: a bare `asset.image(..)` emits and renders nothing.
+/// Default show: a bare `asset.image(..)` emits the image and renders
+/// `<img src=".." width=".." height="..">` on HTML targets.
 pub const SHOW_RULE: ShowFn<ImageAsset> = |elem, engine, styles| {
-    emit_or_request(
+    show_asset(
         engine,
+        styles,
         spec(elem, styles),
         elem.span(),
         output(elem, styles),

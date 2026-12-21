@@ -1,7 +1,7 @@
 //! `asset.raw` — Typst element binding and show rule for verbatim in-memory
 //! text or bytes.
 
-use super::{AssetSpec, OutputReq, emit_or_request};
+use super::{AssetSpec, OutputReq, show_asset};
 use ecow::EcoString;
 use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Bytes, Packed, ShowFn, Str, StyleChain, cast, elem, func, scope};
@@ -13,7 +13,9 @@ pub(crate) use twyla_core::asset::raw::{RawSpec, build};
 /// `asset.raw` never touches the filesystem; it is ideal for generated files
 /// such as RSS feeds, JSON indexes, or synthesized stylesheets. Use
 /// #link(<asset-file>)[`asset.file`] for files on disk that should be read and
-/// watched for changes. `.read()` defaults to `encoding: none` (raw `bytes`).
+/// watched for changes. Like `asset.file`, placing `#asset.raw(..)` directly in
+/// content emits the file only and renders no HTML markup. `.read()` defaults
+/// to `encoding: none` (raw `bytes`).
 ///
 /// ```example
 /// // Emit an Atom feed at a fixed root path without rendering any HTML:
@@ -61,10 +63,11 @@ fn output(elem: &Packed<RawAsset>, styles: StyleChain) -> HintedStrResult<Output
     Ok(elem.output.get_cloned(styles))
 }
 
-/// Default show: a bare `asset.raw(..)` emits and renders nothing.
+/// Default show: a bare `asset.raw(..)` emits the file and renders nothing.
 pub const SHOW_RULE: ShowFn<RawAsset> = |elem, engine, styles| {
-    emit_or_request(
+    show_asset(
         engine,
+        styles,
         spec(elem, styles),
         elem.span(),
         output(elem, styles),

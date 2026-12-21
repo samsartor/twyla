@@ -1,6 +1,6 @@
 //! `asset.sass` — Typst element binding and show rule for Sass/SCSS assets.
 
-use super::{AssetInput, AssetSpec, OutputReq, emit_or_request, resolve_input};
+use super::{AssetInput, AssetSpec, OutputReq, resolve_input, show_asset};
 use typst_library::diag::HintedStrResult;
 use typst_library::foundations::{Packed, ShowFn, StyleChain, elem, func, scope};
 use typst_library::loading::Encoding;
@@ -17,16 +17,23 @@ pub(crate) use twyla_asset_sass::{Format, SassSpec, build};
 /// file's directory; for byte sources, imports resolve from the project root.
 ///
 /// All optional fields are settable, so `#set asset.sass(minify: false)`
-/// switches an entire scope to expanded CSS output.
+/// switches an entire scope to expanded CSS output. Placing `#asset.sass(..)`
+/// directly in content renders an inline `<style>` element with the compiled
+/// CSS and still emits the `.css` file. Use `.url()` with
+/// `html.link(rel: "stylesheet", ..)` to link an external stylesheet, or
+/// `.read()` with `html.style(..)` to inline CSS without emitting a file.
 ///
 /// ```example
-/// // Link a compiled stylesheet:
+/// // Link an external compiled stylesheet in <head>:
 /// #context html.link(
 ///   rel: "stylesheet",
 ///   href: asset.sass("/sass/main.sass").url(),
 /// )
 ///
-/// // Or compile inline SCSS bytes and inline the CSS:
+/// // Render an inline <style> tag (and emit the .css file):
+/// #asset.sass("/sass/main.sass")
+///
+/// // Or inline compiled SCSS without emitting a .css file:
 /// #context html.style(
 ///   asset.sass(bytes("$accent: #0a7ea4; a { color: $accent; }"), format: "scss").read()
 /// )
@@ -77,10 +84,12 @@ fn output(elem: &Packed<SassAsset>, styles: StyleChain) -> HintedStrResult<Outpu
     Ok(elem.output.get_cloned(styles))
 }
 
-/// Default show: a bare `asset.sass(..)` emits and renders nothing.
+/// Default show: a bare `asset.sass(..)` emits the CSS file and renders an
+/// inline `<style>` element on HTML targets.
 pub const SHOW_RULE: ShowFn<SassAsset> = |elem, engine, styles| {
-    emit_or_request(
+    show_asset(
         engine,
+        styles,
         spec(elem, styles),
         elem.span(),
         output(elem, styles),

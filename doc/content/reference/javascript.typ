@@ -23,23 +23,33 @@ dynamic `import()` targets become separate chunk files under `assets/`, emitted
 alongside any entry that uses them. Entries governed by different
 `tsconfig.json` files are bundled separately and do not share chunks.
 
-Use #link(<asset-js-preload>)[`.preload()`] to emit
-`<link rel="modulepreload">` tags for an entry's static chunks so the browser
-fetches them in parallel with the entry:
+Placing `#asset.js(..)` directly in content emits the bundled entry and its
+chunks, rendering `<link rel="modulepreload">` tags for every static chunk
+dependency before `<script type="module" src="..">` (or a classic
+`<script src="..">` when `format: "iife"`):
 
 ```example
-#let app = asset.js(
+#asset.js(
   "/scripts/main.tsx",
   define: (SITE: (debug: false)),
   modules: ("virtual:site": (title: "My Blog")),
 )
+```
 
-#context {
-  for href in app.preload() {
-    html.link(rel: "modulepreload", href: href)
-  }
-  html.script(type: "module", src: app.url())
+When you need to place preload links in `<head>` separately from the `<script>`
+tag or add custom attributes, call #link(<asset-js-preload>)[`.preload()`]
+and `.url()` inside `#context`:
+
+```example
+#let app = asset.js("/scripts/main.tsx")
+
+// In <head>:
+#context for href in app.preload() {
+  html.link(rel: "modulepreload", href: href)
 }
+
+// In <body>, or with custom attributes:
+#context html.script(type: "module", src: app.url(), async: true)
 ```
 
 To inline a bundle with `.read()`, the entry cannot import separate chunk files

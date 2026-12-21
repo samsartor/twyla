@@ -43,7 +43,8 @@ macro_rules! asset_methods {
             /// Requires `#context`. The returned URL reflects the asset's
             /// #link(<asset-output>)[`output`] policy (defaulting to a
             /// content-fingerprinted path under `/assets/`) and includes
-            /// `--base-url` when configured.
+            /// `--base-url` when configured. Use `.url()` to wire an asset into
+            /// custom HTML tags or attributes.
             ///
             /// ```example
             /// #context html.link(
@@ -84,7 +85,7 @@ macro_rules! asset_methods {
             /// #link("https://typst.app/docs/reference/data-loading/read")[`read`].
             ///
             /// ```example
-            /// // Inline compiled CSS into a <style> tag:
+            /// // Inline compiled CSS into a <style> tag without emitting a .css file:
             /// #context html.style(asset.sass("/sass/main.sass").read())
             /// ```
             #[func(contextual)]
@@ -124,11 +125,15 @@ use iddqd::IdHashItem;
 use twyla_core::ledger::Dep;
 use typst::foundations::{Binding, Module, Scope, Value};
 use typst::syntax::{Source, Span};
-use typst_library::diag::{HintedStrResult, HintedString, SourceDiagnostic, SourceResult};
+use typst_html::{HtmlElem, attr, tag};
+use typst_library::diag::{At, HintedStrResult, HintedString, SourceDiagnostic, SourceResult};
 use typst_library::engine::Engine;
-use typst_library::foundations::{AutoValue, Content, Func, Repr, Str, cast, ty};
+use typst_library::foundations::{
+    AutoValue, Content, Func, NativeElement, Repr, Str, StyleChain, TargetElem, cast, ty,
+};
 use typst_library::introspection::{History, Introspect, Introspector};
 use typst_library::loading::{Encoding, Readable};
+use typst_library::text::TextElem;
 use typst_utils::hash128;
 
 pub use twyla_asset_image::ImageSpec;
@@ -360,17 +365,86 @@ pub(crate) fn resolve_image_or_request(
     }
 }
 
-/// Request emission of a bare asset element and render nothing.
-pub(crate) fn emit_or_request(
+/// Reserve the image's box before it loads when the processor knows its size.
+pub(crate) fn image_tag(src: &str, dimensions: Option<(u32, u32)>) -> HtmlElem {
+    let mut img = HtmlElem::new(tag::img).with_attr(attr::src, src);
+    if let Some((width, height)) = dimensions {
+        img = img
+            .with_attr(attr::width, eco_format!("{width}"))
+            .with_attr(attr::height, eco_format!("{height}"));
+    }
+    img
+}
+
+/// Request emission and render the resolved asset's default HTML in place.
+///
+/// Every bare `#asset.*(..)` call requests file emission under `output` and
+/// returns empty content until resolved (or on non-HTML targets). Once resolved
+/// on `Target::Html`:
+/// - `asset.image`, `asset.svg`, and `asset.typst` (`svg`/`png`) render
+///   `<img src="..">` (with `width` and `height` when `built.dimensions` is
+///   available).
+/// - `asset.js` renders `<link rel="modulepreload" href="..">` for each static
+///   dependency chunk before `<script type="module" src="..">` (`esm`) or a
+///   classic `<script src="..">` (`iife`).
+/// - `asset.sass` renders an inline `<style>` element with the compiled CSS
+///   (while still emitting the `.css` file).
+/// - `asset.file`, `asset.raw`, and `asset.typst` (`pdf`/`html`) render empty
+///   content (emit-only).
+pub(crate) fn show_asset(
     engine: &mut Engine,
+    styles: StyleChain,
     spec: HintedStrResult<AssetSpec>,
     span: Span,
     output: HintedStrResult<OutputReq>,
 ) -> SourceResult<Content> {
     let spec = spec.map_err(|err| hinted_error(span, err))?;
     let output = output.map_err(|err| hinted_error(span, err))?;
-    let _ = introspect_asset(engine, spec, span, vec![output]);
-    Ok(Content::empty())
+    let Some(asset) = introspect_asset(engine, spec, span, vec![output.clone()]) else {
+        return Ok(Content::empty());
+    };
+    if !styles.get(TargetElem::target).is_html() {
+        return Ok(Content::empty());
+    }
+    let url = asset.url_for(&output);
+    let html = match &asset.spec {
+        AssetSpec::Image(_)
+        | AssetSpec::Svg(_)
+        | AssetSpec::Typst(TypstSpec {
+            format: typst_doc::Format::Svg | typst_doc::Format::Png,
+            ..
+        }) => image_tag(url, asset.built.dimensions).pack(),
+        AssetSpec::Js(spec) => {
+            let mut script = HtmlElem::new(tag::script);
+            if spec.options.format == js::Format::Esm {
+                script = script.with_attr(attr::r#type, "module");
+            }
+            let links = asset.preload.iter().map(|href| {
+                HtmlElem::new(tag::link)
+                    .with_attr(attr::rel, "modulepreload")
+                    .with_attr(attr::href, href.as_str())
+                    .pack()
+            });
+            Content::sequence(links.chain(std::iter::once(script.with_attr(attr::src, url).pack())))
+        }
+        AssetSpec::Sass(_) => {
+            let bytes = asset
+                .built
+                .emit
+                .read()
+                .map_err(|err| eco_format!("failed to read CSS: {err}"))
+                .at(span)?;
+            let css = bytes
+                .as_str()
+                .map_err(|err| eco_format!("invalid CSS encoding: {err}"))
+                .at(span)?;
+            HtmlElem::new(tag::style)
+                .with_body(Some(TextElem::packed(css)))
+                .pack()
+        }
+        AssetSpec::File(_) | AssetSpec::Raw(_) | AssetSpec::Typst(_) => Content::empty(),
+    };
+    Ok(html.spanned(span))
 }
 
 fn hinted_error(span: Span, err: HintedString) -> EcoVec<SourceDiagnostic> {
