@@ -1,11 +1,10 @@
-#import template: page-heading, section-heading
 #set document(
   title: "JavaScript & TypeScript",
   description: "Bundling JavaScript, TypeScript, and JSX with rolldown in Twyla: code splitting, asset queries, workers, and import.meta.",
   kind: "reference",
 )
 
-#page-heading("JavaScript & TypeScript", "javascript")
+= JavaScript & TypeScript <javascript>
 
 Twyla bundles JavaScript, TypeScript, and JSX with
 #link("https://rolldown.rs")[rolldown] via #link(<asset-js>)[`asset.js`].
@@ -14,7 +13,7 @@ or JS plugins. All bundler options are passed as fields on `asset.js`, and
 every file read is sandboxed to the project root (imports escaping it,
 including through symlinks, fail) and watched for hot reload.
 
-#section-heading("Code splitting & chunks", "js-splitting", depth: 2)
+== Code splitting & chunks <js-splitting>
 
 With code splitting enabled (the default for `format: "esm"`), every `asset.js`
 across the entire site that shares identical options (all fields except `path`)
@@ -57,7 +56,7 @@ or start a `new URL(..)` worker, because an inline `<script>` cannot resolve
 relative chunk URLs. Pass `split: false` to bundle everything into a single
 file.
 
-#section-heading("Imports, queries & workers", "js-imports", depth: 2)
+== Imports, queries & workers <js-imports>
 
 Imports resolve relative paths, `node_modules` packages (`package.json`
 `exports` under the target `platform` conditions), `tsconfig.json` `paths`
@@ -108,7 +107,7 @@ declare module "*?worker" {
 declare module "*?worker&url" { const url: string; export default url; }
 ```
 
-#section-heading("Environment & import.meta", "js-env", depth: 2)
+== Environment & import.meta <js-env>
 
 On `platform: "browser"`, `process.env.NODE_ENV` is replaced with
 `"production"` when `minify: true` and `"development"` when `minify: false`

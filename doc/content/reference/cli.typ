@@ -1,16 +1,15 @@
-#import template: page-heading, section-heading
 #set document(
   title: "CLI",
   description: "Commands, global flags, and environment variables for twyla serve, build, convert, and md2typ.",
   kind: "reference",
 )
 
-#page-heading("Commands & flags", "cli")
+= Commands & flags <cli>
 
 The `twyla` CLI operates on the current working directory by default (or the
 directory passed to `--root`), requiring a `content/` subdirectory.
 
-#section-heading("Common flags & environment variables", "cli-common", depth: 2)
+== Common flags & environment variables <cli-common>
 
 These global flags apply to `serve`, `build`, and `convert`:
 
@@ -25,7 +24,7 @@ These global flags apply to `serve`, `build`, and `convert`:
   [`--test-examples`], [`TWYLA_TEST_EXAMPLES`], [Expose the `twyla-examples` module (`twyla-examples.compile-example`) to compile-check `example` code blocks. Off by default.],
 )
 
-#section-heading("twyla serve", "cli-serve", depth: 2)
+== twyla serve <cli-serve>
 
 Starts a local development server with live reload, incremental dependency
 watching, an in-browser error overlay for compile errors, and real HTTP `30x`
@@ -40,7 +39,7 @@ edits.
   [`-b`, `--bind <HOST:PORT>`], [_none_], [Full bind address, overriding `--host` and `--port`.],
 )
 
-#section-heading("twyla build", "cli-build", depth: 2)
+== twyla build <cli-build>
 
 Compiles every page under `content/`, builds every referenced asset, copies
 `static/`, merges `_redirects` when needed, and writes the static site to disk.
@@ -54,7 +53,7 @@ redirecting pages remain).
   [`-o`, `--output-dir <DIR>`], [`<root>/public`], [Destination directory for the compiled site.],
 )
 
-#section-heading("twyla convert", "cli-convert", depth: 2)
+== twyla convert <cli-convert>
 
 Migration harness for porting an existing Zola or Hugo site to Twyla (see
 #link(<migrating>)[Migrating an existing site]). Requires `--base-url` (or
@@ -74,7 +73,7 @@ setup or compile errors.
   [`-B`, `--below <N>`], [`1`], [Context lines shown below each diff hunk.],
 )
 
-#section-heading("twyla md2typ", "cli-md2typ", depth: 2)
+== twyla md2typ <cli-md2typ>
 
 ```
 twyla md2typ <INPUT.md>

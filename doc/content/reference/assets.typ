@@ -1,11 +1,10 @@
-#import template: page-heading, section-heading
 #set document(
   title: "Assets",
   description: "Twyla's content-addressed asset pipeline, supported asset types, caching, and output path policies.",
   kind: "reference",
 )
 
-#page-heading("Assets", "assets-concept")
+= Assets <assets-concept>
 
 The #link(<asset>)[`asset`] module processes stylesheets, images, SVGs,
 JavaScript/TypeScript bundles, standalone Typst outputs, and verbatim files or
@@ -42,7 +41,7 @@ source data directly. `asset.file` and `asset.js` take project file paths only,
 `asset.raw` treats strings and bytes as literal data, and `asset.typst` treats
 strings/paths as `.typ` files and `content` values as inline Typst markup.
 
-#section-heading("Asset types at a glance", "assets-overview", depth: 2)
+== Asset types at a glance <assets-overview>
 
 Every bare `#asset.*(..)` call emits its built output file(s); the rightmost
 column lists the HTML markup it also renders in place on HTML pages:
@@ -59,7 +58,7 @@ column lists the HTML markup it also renders in place on HTML pages:
   [#link(<asset-js>)[`asset.js`]], [Project entry path], [Bundled JS/TS/JSX with code splitting, asset queries, and workers (via `rolldown`).], [`<link rel="modulepreload">` for static chunks + `<script type="module" src="..">` (`"esm"`), or `<script src="..">` (`"iife"`).],
 )
 
-#section-heading("Output paths", "asset-output", depth: 2)
+== Output paths <asset-output>
 
 Every asset constructor except #link(<asset-js>)[`asset.js`] accepts a settable
 `output` parameter controlling where emitted files land in the output directory

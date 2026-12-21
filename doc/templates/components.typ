@@ -67,29 +67,21 @@
 
 #let flag-pill(text) = html.span(class: "param-flag", text)
 
-// Page or section heading with both a stable HTML `id` and a matching Typst
-// `<label>`, so cross-references (`#link(<anchor>)[...]`) resolve across pages
-// and are verified at compile time.
-#let section-heading(title, anchor, depth: 2) = {
-  let head = html.elem(
-    "h" + str(calc.min(depth, 6)),
-    attrs: (id: anchor),
-    title,
-  )
-  [#head#label(anchor)]
-}
-
 #let github-source-base = "https://github.com/samsartor/twyla/blob/main/doc"
 
 #let source-icon-svg = raw-html(
   "<svg class=\"page-source-icon\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5.5 4.5 2 8l3.5 3.5\"/><path d=\"M10.5 4.5 14 8l-3.5 3.5\"/><path d=\"M9 3 7 13\"/></svg>"
 )
 
-#let page-heading(title, anchor) = context {
+// Show rule for level-1 headings on reference pages: wraps the `<h1>` and the
+// GitHub source link in `.page-head`. The label's `id` goes on `.page-head`
+// (where Typst also attaches it when targeted by `#link(<label>)`), avoiding
+// duplicate `id`s and keeping the link out of a `<p>` wrapper.
+#let reference-page-heading(it) = context {
   let src = document.source()
-  let head = html.elem("h1", attrs: (id: anchor), title)
-  html.div(class: "page-head", {
-    [#head#label(anchor)]
+  let id-attr = if it.has("label") { (id: str(it.label)) } else { (:) }
+  html.div(class: "page-head", ..id-attr, {
+    html.h1(it.body)
     if src != none {
       html.elem(
         "a",
@@ -415,7 +407,9 @@
     href: "/reference/migrating/",
     title: "Migrating an existing site",
     summary: "Diff-driven conversion from Zola or Hugo with twyla convert.",
-    children: (),
+    children: (
+      (title: "Conversion gotchas", anchor: "migrating-gotchas"),
+    ),
   ),
   (
     group: "API",

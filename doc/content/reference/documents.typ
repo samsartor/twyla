@@ -1,4 +1,3 @@
-#import template: page-heading, section-heading
 #import "/content/_journey.typ": project-example
 #set document(
   title: "Documents & pages",
@@ -6,7 +5,7 @@
   kind: "reference",
 )
 
-#page-heading("Documents & pages", "documents-concept")
+= Documents & pages <documents-concept>
 
 Every HTML page in a Twyla site is a #link(<document>)[`document`]. Pages come
 from `.typ` files under `content/` or from inline `#document(..)[body]` calls
@@ -31,7 +30,7 @@ and any page or template can enumerate the entire site with
 same fixed-point pass, a listing or pagination loop can read `documents()` and
 emit new pages dynamically.
 
-#section-heading("Project layout & routing", "project-layout", depth: 2)
+== Project layout & routing <project-layout>
 
 A Twyla project is any directory with a `content/` folder. Twyla routes `.typ`
 files under `content/`, copies `static/` verbatim to the output root, and
@@ -74,7 +73,7 @@ Source paths in `#import`, `#include`, `#image`, and `asset.*` follow Typst's
 convention: a leading `/` resolves from the project root, and relative paths
 resolve against the calling `.typ` file.
 
-#section-heading("Redirects", "redirects", depth: 2)
+== Redirects <redirects>
 
 Setting `document(redirect: ..)` keeps the page and its metadata in
 #link(<documents>)[`documents()`] (so listings can still display or link

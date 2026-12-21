@@ -1,4 +1,3 @@
-#import template: page-heading, section-heading
 #import "/content/_journey.typ": project-example
 #set document(
   title: "HTML & templates",
@@ -6,7 +5,7 @@
   kind: "reference",
 )
 
-#page-heading("HTML & templates", "html-and-templates")
+= HTML & templates <html-and-templates>
 
 Twyla builds HTML with Typst's standard
 #link("https://typst.app/docs/reference/html")[`html`] module and ordinary
@@ -32,7 +31,7 @@ A few built-in HTML details worth knowing:
 #image("audrey.jpg", alt: "Portrait")
 ```
 
-#section-heading("Templates & themes", "templates", depth: 2)
+== Templates & themes <templates>
 
 To share site chrome and helper components across pages, put a `lib.typ` in
 `templates/` (or pass `--template <dir|git-remote>`). Twyla evaluates `lib.typ`

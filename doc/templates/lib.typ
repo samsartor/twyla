@@ -53,6 +53,7 @@
 #let reference-template(body) = page-shell(
   sidebar: reference-sidebar(),
   {
+    show heading.where(level: 1): reference-page-heading
     body
     reference-pager()
   },

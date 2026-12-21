@@ -1,11 +1,11 @@
-#import template: page-heading, reference-cards
+#import template: reference-cards
 #set document(
   title: "Reference",
   description: "Overview of Twyla's architecture, concepts, API extensions, and CLI.",
   kind: "reference",
 )
 
-#page-heading("Reference", "how-twyla-works")
+= Reference <how-twyla-works>
 
 Twyla compiles an entire static website as a single Typst bundle. Because every
 page shares one compilation, pages can query other pages' metadata with
