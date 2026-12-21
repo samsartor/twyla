@@ -79,7 +79,33 @@
   [#head#label(anchor)]
 }
 
-#let page-heading(title, anchor) = section-heading(title, anchor, depth: 1)
+#let github-source-base = "https://github.com/samsartor/twyla/blob/main/doc"
+
+#let source-icon-svg = raw-html(
+  "<svg class=\"page-source-icon\" viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5.5 4.5 2 8l3.5 3.5\"/><path d=\"M10.5 4.5 14 8l-3.5 3.5\"/><path d=\"M9 3 7 13\"/></svg>"
+)
+
+#let page-heading(title, anchor) = context {
+  let src = document.source()
+  let head = html.elem("h1", attrs: (id: anchor), title)
+  html.div(class: "page-head", {
+    [#head#label(anchor)]
+    if src != none {
+      html.elem(
+        "a",
+        attrs: (
+          class: "page-source-link",
+          href: github-source-base + src,
+          target: "_blank",
+          rel: "noopener external",
+          title: "View Typst source on GitHub (doc" + src + ")",
+          "aria-label": "View Typst source on GitHub",
+        ),
+        source-icon-svg,
+      )
+    }
+  })
+}
 
 #let item-anchor(name, prefix) = if prefix == "" { name } else { prefix + "-" + name }
 

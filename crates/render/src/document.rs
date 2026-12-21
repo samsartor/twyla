@@ -14,7 +14,7 @@ use typst::foundations::{
     Value, cast, elem, func, scope,
 };
 use typst::introspection::{History, Introspect, Introspector, Location};
-use typst::syntax::{FileId, Span};
+use typst::syntax::{FileId, Span, VirtualRoot};
 
 use crate::redirect::{Redirect, RedirectStatus};
 use twyla_core::project::{TwylaContext, present_output};
@@ -114,6 +114,19 @@ impl ResolvedDocument {
         EcoString::from(&hash[..32])
     }
 
+    /// Project-root-relative source path (e.g. `"/content/blog/post.typ"`),
+    /// or `None` for detached documents and sources outside the project
+    /// (packages or external `--template` directories).
+    pub fn source_path(&self) -> Option<EcoString> {
+        let id = self.source?;
+        match id.root() {
+            VirtualRoot::Project if !twyla_core::template::is_template_vpath(id.vpath()) => {
+                Some(id.vpath().get_with_slash().into())
+            }
+            _ => None,
+        }
+    }
+
     /// The `documents()` dictionary form of this row.
     pub fn to_dict(&self, ctx: &TwylaContext) -> Dict {
         let mut d = Dict::new();
@@ -121,6 +134,7 @@ impl ResolvedDocument {
         // Shown in root-absolute form (user-presentation boundary); the stored
         // `self.output` and every internal comparison stay no-slash.
         d.insert("output".into(), present_output(&self.output).into_value());
+        d.insert("source".into(), self.source_path().into_value());
         d.insert("title".into(), self.title.clone().into_value());
         d.insert("date".into(), self.date.into_value());
         d.insert("description".into(), self.description.clone().into_value());
@@ -357,24 +371,64 @@ impl TwylaDocument {
         this: Option<Content>,
     ) -> SourceResult<Str> {
         let styles = context.styles().at(Span::detached())?;
-
-        let meta = match this {
-            // Instance: register a DocumentIntrospect in case the this TwylaDocument
-            // element is never shown (eg called like `document(output: "foo.html")[].url()`)
-            // and then use it to look up the resolved url.
-            Some(content) => {
-                let elem = content.to_packed::<TwylaDocument>().unwrap();
-                let doc = request(engine, styles, elem)?;
-                engine.introspect(ResolvedDocumentIntrospect(doc))
-            }
-            // Static: the current page's url.
-            None => engine.introspect(DocumentAtIntrospect(context.location().unwrap())),
-        };
+        let meta = lookup_meta(engine, context, styles, this)?;
         match meta.get("url") {
             Ok(Value::Str(url)) => Ok(url.clone()),
             _ => Ok(Str::from(DOC_PENDING)),
         }
     }
+
+    /// Returns the project-root-relative path of the `.typ` file that defined a
+    /// page (for example `"/content/blog/post.typ"`), or `none` if the document
+    /// has no project source file (such as an inline document emitted from an
+    /// external `--template` or package).
+    ///
+    /// Supports two call forms, both requiring `#context`:
+    ///
+    /// - `document.source()`: the _current_ page's source path.
+    /// - `doc.source()` (on an inline `document(..)[..]` value): the source
+    ///   file that declared that inline document (and registers it for
+    ///   emission, just like `.url()`).
+    ///
+    /// ```example
+    /// #context [Source file: #document.source()]
+    /// ```
+    #[func(contextual)]
+    fn source(
+        engine: &mut Engine,
+        context: Tracked<Context>,
+        /// The document instance on a method call (`doc.source()`), omitted
+        /// for `document.source()`.
+        #[default]
+        this: Option<Content>,
+    ) -> SourceResult<Option<Str>> {
+        let styles = context.styles().at(Span::detached())?;
+        let meta = lookup_meta(engine, context, styles, this)?;
+        match meta.get("source") {
+            Ok(Value::Str(source)) => Ok(Some(source.clone())),
+            _ => Ok(None),
+        }
+    }
+}
+
+fn lookup_meta(
+    engine: &mut Engine,
+    context: Tracked<Context>,
+    styles: StyleChain,
+    this: Option<Content>,
+) -> SourceResult<Dict> {
+    Ok(match this {
+        // Instance: register a DocumentIntrospect in case this TwylaDocument
+        // element is never shown (e.g. `document(output: "foo.html")[].url()`)
+        // and then look up its resolved metadata row.
+        Some(content) => {
+            let elem = content.to_packed::<TwylaDocument>().unwrap();
+            let doc = request(engine, styles, elem)?;
+            engine.introspect(ResolvedDocumentIntrospect(doc))
+        }
+        // Static: the current page's metadata row.
+        None => engine.introspect(DocumentAtIntrospect(context.location().unwrap())),
+    })
 }
 
 pub fn request(
@@ -635,6 +689,7 @@ impl Introspect for DocumentsArrayIntrospect {
 ///   table.header[Key][Type][Description],
 ///   [`url`], [`str`], [Public URL (trailing `index.html` stripped, with `--base-url` if set).],
 ///   [`output`], [`str`], [Root-absolute bundle output path, e.g. `"/blog/post/index.html"`.],
+///   [`source`], [`str` or `none`], [Project-root-relative source path, e.g. `"/content/blog/post.typ"`, or `none` if outside the project.],
 ///   [`title`], [`content` or `none`], [Page title from `document(title: ..)`.],
 ///   [`date`], [`datetime` or `none`], [Publication date from `document(date: ..)`.],
 ///   [`description`], [`content` or `none`], [Summary from `document(description: ..)`.],

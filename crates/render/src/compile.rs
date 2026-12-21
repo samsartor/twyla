@@ -1213,4 +1213,107 @@ mod tests {
             "relative child output did not resolve under the slashed anchor"
         );
     }
+
+    #[test]
+    fn source_is_exposed_on_document_and_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content/blog")).unwrap();
+        std::fs::write(
+            dir.path().join("content/main.typ"),
+            concat!(
+                "#context [SELF:",
+                "#document.source()",
+                "|",
+                "#for d in documents() [#(d.output + \"=\" + d.source + \";\")]",
+                "]\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("content/blog/post.typ"),
+            concat!(
+                "#context [\n",
+                "  POST:#document.source()\n",
+                "  INLINE:#document(output: \"note.html\")[Note].source()\n",
+                "]\n",
+            ),
+        )
+        .unwrap();
+
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        let outputs = world.compile_bundle(&mut resolver).unwrap();
+
+        let index_html = match outputs.get("index.html") {
+            Some(crate::output::Output::Doc(d)) => &d.html,
+            other => panic!("expected index.html doc, got {other:?}"),
+        };
+        assert!(
+            index_html.contains("SELF:/content/main.typ"),
+            "document.source() missing on main.typ:\n{index_html}"
+        );
+        assert!(
+            index_html.contains("/index.html=/content/main.typ;"),
+            "documents() missing source for main.typ:\n{index_html}"
+        );
+        assert!(
+            index_html.contains("/blog/post/index.html=/content/blog/post.typ;"),
+            "documents() missing source for blog/post.typ:\n{index_html}"
+        );
+        assert!(
+            index_html.contains("/blog/post/note.html=/content/blog/post.typ;"),
+            "documents() missing source for inline document:\n{index_html}"
+        );
+
+        let post_html = match outputs.get("blog/post/index.html") {
+            Some(crate::output::Output::Doc(d)) => &d.html,
+            other => panic!("expected blog/post/index.html doc, got {other:?}"),
+        };
+        assert!(
+            post_html.contains("POST:/content/blog/post.typ"),
+            "document.source() missing on blog/post.typ:\n{post_html}"
+        );
+        assert!(
+            post_html.contains("INLINE:/content/blog/post.typ"),
+            "inline doc.source() missing on blog/post.typ:\n{post_html}"
+        );
+        assert!(
+            outputs.get("blog/post/note.html").is_some(),
+            "calling .source() on an inline document should register it for emission"
+        );
+    }
+
+    #[test]
+    fn external_template_inline_document_reports_none_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let tpl = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        std::fs::write(
+            tpl.path().join("lib.typ"),
+            concat!(
+                "#let root-template(body) = [\n",
+                "  #body\n",
+                "  #context [TPL:#repr(document(output: \"/from-tpl.html\")[Hi].source())]\n",
+                "]\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("content/main.typ"), "Hello").unwrap();
+
+        let mut ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        ctx.template = Some(tpl.path().canonicalize().unwrap());
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        let outputs = world.compile_bundle(&mut resolver).unwrap();
+
+        let index_html = match outputs.get("index.html") {
+            Some(crate::output::Output::Doc(d)) => &d.html,
+            other => panic!("expected index.html doc, got {other:?}"),
+        };
+        assert!(
+            index_html.contains("TPL:none"),
+            "external template inline document leaked internal path:\n{index_html}"
+        );
+    }
 }

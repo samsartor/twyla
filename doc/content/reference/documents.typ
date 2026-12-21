@@ -25,10 +25,11 @@ Near the top of a content file, configure the page with `#set document(..)`:
 ```
 
 Inside `#context`, a page can read its own fields (`document.title`,
-`document.output`, `document.extra`, `document.url()`), and any page or
-template can enumerate the entire site with #link(<documents>)[`documents()`].
-Because inline documents participate in the same fixed-point pass, a listing or
-pagination loop can read `documents()` and emit new pages dynamically.
+`document.output`, `document.extra`, `document.url()`, `document.source()`),
+and any page or template can enumerate the entire site with
+#link(<documents>)[`documents()`]. Because inline documents participate in the
+same fixed-point pass, a listing or pagination loop can read `documents()` and
+emit new pages dynamically.
 
 #section-heading("Project layout & routing", "project-layout", depth: 2)
 

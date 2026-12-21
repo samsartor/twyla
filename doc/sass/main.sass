@@ -862,7 +862,8 @@ pre.specimen-code
 
 // ── Heading rhythm and small registration marks ───────────────────────────
 
-.prose > h1:not(.hero-title)
+.prose > h1:not(.hero-title),
+.page-head h1
   margin: 2rem 0 0 0
   font-size: 2rem
   letter-spacing: -.055em
@@ -874,6 +875,40 @@ pre.specimen-code
     margin-top: .18rem
     border-radius: 999px
     background: linear-gradient(90deg, var(--accent) 0 68%, var(--copper) 68%)
+
+.page-head
+  display: flex
+  align-items: flex-start
+  justify-content: space-between
+  gap: 1rem
+  margin: 2rem 0 1rem
+  h1
+    margin: 0
+
+.prose a.page-source-link
+  display: inline-flex
+  align-items: center
+  justify-content: center
+  width: 2.1rem
+  height: 2.1rem
+  margin-top: .2rem
+  flex-shrink: 0
+  border: 1px solid var(--border)
+  border-radius: .3rem
+  background: var(--bg)
+  color: var(--muted)
+  box-shadow: .22rem .22rem 0 var(--border)
+  text-decoration: none
+  transition: transform .15s ease, box-shadow .15s ease, border-color .15s ease, color .15s ease
+  &:hover
+    transform: translate(.11rem, .11rem)
+    border-color: var(--fg)
+    color: var(--accent)
+    box-shadow: .11rem .11rem 0 var(--copper)
+    text-decoration: none
+  &:active
+    transform: translate(.22rem, .22rem)
+    box-shadow: 0 0 0 var(--copper)
 
 .prose > h2:not(.ref-item)
   position: relative
