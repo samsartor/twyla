@@ -68,7 +68,7 @@ I make bread! And wrote these posts:
 }
 ```
 
-For a blog you will probably want to list your other pages on your home page. To do that, use the [documents()](https://twyla.dev/reference/#documents) iterator:
+For a blog you will probably want to list your other pages on your home page. To do that, use the [documents()](https://twyla.dev/reference/api/#documents) iterator.
 
 You can see Twyla’s main idea in action: _there is no configuration, only code._ Typst is a real programming language. If you want to create sidebars, listings, tags, “recents”, whatever … well that is what for loops are for!
 
@@ -88,7 +88,7 @@ Before you get carried away, please include basic information like `title` and `
 )
 ```
 
-Twyla’s [document](https://twyla.dev/reference#document) function supports a number of additional features, beyond what are available in normal Typst, including an `extra` field you can fill with whatever data you want.
+Twyla’s [document](https://twyla.dev/reference/api/#document) function supports a number of additional features, beyond what are available in normal Typst, including an `extra` field you can fill with whatever data you want.
 
 A page can also stand in for content hosted elsewhere. With `redirect` set, it still shows up in `documents()` (title, date, `extra` and all), but its URL sends visitors to the target:
 
@@ -153,7 +153,7 @@ sass/
       html.div(
         [#doc.title],
         class: "post-title",
-        style: "color: " + doc.extra.color,
+        style: "color: " + doc.extra.color.to-hex(),
       )
       html.div(
         [#doc.date.display()],
@@ -166,7 +166,7 @@ sass/
 }
 ```
 
-If you would like to include an image, you can use either the built-in image function or handle it explicitly with Twyla’s [asset system](https://twyla.dev/reference/assets):
+If you would like to include an image, you can use either the built-in image function or handle it explicitly with Twyla’s [asset system](https://twyla.dev/reference/assets/):
 
 ```example
 Don't talk to me
@@ -257,7 +257,7 @@ Twyla customization and theming is mainly accomplished using Typst’s usual [sh
 ...
 ```
 
-Again, notice the uses of `asset.url()`. Twyla’s [asset system](/reference/asset) can automatically convert assets such as SASS to CSS (using the [grass](https://github.com/connorskees/grass) library) and Typst _content_ into PNG/SVG/PDF (using Typst itself). Soon we’ll include TS to JS conversion using [rolldown](https://rolldown.rs) as well.
+Again, notice the uses of `asset.url()`. Twyla’s [asset system](https://twyla.dev/reference/assets/) can automatically convert assets such as SASS to CSS (using the [grass](https://github.com/connorskees/grass) library), Typst _content_ into PNG/SVG/PDF (using Typst itself), and TypeScript/JavaScript bundles (using [rolldown](https://rolldown.rs)).
 
 Instead of stylizing every post separately, you probably want to create a common set of templates:
 
@@ -290,7 +290,7 @@ templates/
 ...
 ```
 
-Twyla themes can also be arbitrary typst packages. Conventionally, a Twyla theme should expose `KIND-template` functions and/or `KIND-default` constants for each supported page `KIND` (eg `"page"`, `"root"`, `"dir"`, `"draft"`).
+If you put a `templates/lib.typ` in your project (or pass `--template` with a local directory or Git repo), Twyla exposes its exports as the global `template` module and automatically wraps each page with the matching `KIND-template` function for its document kind (e.g. `"page"`, `"root"`, `"dir"`).
 
 ## Migrating
 

@@ -12,7 +12,7 @@
     url: "#rewriting-my-blog",
     kind: "post",
     draft: false,
-    extra: (color: "blue"),
+    extra: (color: blue),
   ),
   (
     title: [Oops, I Vibecoded My Blog],
@@ -21,7 +21,7 @@
     url: "#oops-i-vibecoded-my-blog",
     kind: "post",
     draft: false,
-    extra: (color: "red"),
+    extra: (color: red),
   ),
   (
     title: [How to Bake Bread],
@@ -30,7 +30,7 @@
     url: "#how-to-bake-bread",
     kind: "post",
     draft: false,
-    extra: (color: "green"),
+    extra: (color: green),
   ),
 )
 
