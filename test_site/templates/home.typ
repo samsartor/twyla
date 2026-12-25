@@ -31,21 +31,21 @@
   }
 }
 
-#let home-template(body) = apply-base-rules(context {
+#let home-template(body, title: none, description: none, ..) = apply-base-rules({
   html.elem("html", attrs: (lang: "en"), {
     html.elem("head", {
       html.elem("meta", attrs: (charset: "utf-8"))
-      html.elem("title", document.title)
-      if document.description != none {
+      html.elem("title", title)
+      if description != none {
         html.elem(
           "meta",
-          attrs: (name: "description", content: text-of(document.description)),
+          attrs: (name: "description", content: text-of(description)),
         )
       }
       html.elem("link", attrs: (rel: "stylesheet", href: base-url + "/style.css"))
     })
     html.elem("body", {
-      html.elem("header", html.h1(document.title))
+      html.elem("header", html.h1(title))
       html.elem("main", body)
     })
   })

@@ -29,14 +29,13 @@ try {
 // The `<head>`: charset/viewport, title + description from this page's
 // `document` metadata, the Iosevka fonts, the compiled stylesheet, and the
 // theme script.
-#let site-head = context html.elem("head", {
+#let site-head(title: none, description: none) = html.elem("head", {
   html.elem("meta", attrs: (charset: "utf-8"))
   html.elem("meta", attrs: (name: "viewport", content: "width=device-width, initial-scale=1"))
 
-  let title = document.title
   html.elem("title", if title == none { "Twyla" } else { [#title — Twyla] })
-  if document.description != none {
-    html.elem("meta", attrs: (name: "description", content: plain-text(document.description)))
+  if description != none {
+    html.elem("meta", attrs: (name: "description", content: plain-text(description)))
   }
   context html.link(
     rel: "icon",
@@ -59,7 +58,7 @@ try {
   )
   html.elem("link", attrs: (rel: "stylesheet", href: "https://bin.samsartor.com/iosevka_27.3.3/iosevka.css"))
   html.elem("link", attrs: (rel: "stylesheet", href: "https://bin.samsartor.com/iosevka_27.3.3/iosevka-aile.css"))
-  html.elem("link", attrs: (rel: "stylesheet", href: asset.sass("/sass/main.sass").url()))
+  context html.elem("link", attrs: (rel: "stylesheet", href: asset.sass("/sass/main.sass").url()))
   html.elem("script", theme-script)
   html.elem("script", attrs: (data-goatcounter: "https://twyla.goatcounter.com/count", async: "", src: "//gc.zgo.at/count.js"))
 })

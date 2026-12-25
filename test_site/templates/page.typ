@@ -1,10 +1,9 @@
-// test_site post template, re-exported as `post-template` from
-// `templates/lib.typ` so pages with `kind: "post"` are wrapped automatically.
+// test_site post template, invoked by `template(body, ..)` in
+// `templates/lib.typ` when `kind == "post"`.
 //
 // Emits the full `<html>` document; the remainder of the file is the body.
-// Metadata comes from `#set document(..)` (twyla's overloaded element) — the
-// template reads it back contextually, and twyla harvests the same fields into
-// `documents()`.
+// Metadata comes from `#set document(..)` (twyla's overloaded element) and is
+// passed directly as named arguments to `template(body, ..)`.
 
 #import "helpers.typ": (
   base-url,
@@ -13,11 +12,7 @@
   apply-base-rules,
 )
 
-#let page-template(body) = apply-base-rules(context {
-  let title = document.title
-  let date = document.date
-  let description = document.description
-
+#let page-template(body, title: none, date: none, description: none, draft: false, ..) = apply-base-rules({
   html.elem("html", attrs: (lang: "en"), {
     html.elem("head", {
       html.elem("meta", attrs: (charset: "utf-8"))
@@ -34,7 +29,7 @@
         if date != none {
           html.elem("time", attrs: (datetime: format-date(date)), format-date(date))
         }
-        if document.draft {
+        if draft {
           html.div(class: "draft-banner", [This page is a draft.])
         }
         body

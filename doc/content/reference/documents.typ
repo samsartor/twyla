@@ -100,13 +100,16 @@ template omits client-side fallback tags in `<head>`:
   ```,
   [=== templates/lib.typ],
   ```example
-  #context html.head({
-    if document.title != none { html.title(document.title) }
-    if document.redirect != none {
-      html.meta(http-equiv: "refresh", content: "0; url=" + document.redirect)
-      html.link(rel: "canonical", href: document.redirect)
-      html.meta(name: "robots", content: "noindex")
-    }
+  #let template(body, title: none, redirect: none) = html.html({
+    html.head({
+      if title != none { html.title(title) }
+      if redirect != none {
+        html.meta(http-equiv: "refresh", content: "0; url=" + redirect)
+        html.link(rel: "canonical", href: redirect)
+        html.meta(name: "robots", content: "noindex")
+      }
+    })
+    html.body(body)
   })
   ```,
   result: none,

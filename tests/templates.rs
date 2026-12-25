@@ -1,9 +1,11 @@
 //! End-to-end tests for Twyla's template/theme system:
-//! - Automatic `{resolved-kind}-template(body)` dispatch, metadata visibility,
-//!   defaults (`root`/`dir`/`page`), `#show:` stacking, no-match opt-out, and
-//!   error diagnostics.
-//! - Inline `document(...)` dispatch, single-wrapping, contextual lookups, and
-//!   fixed-point convergence.
+//! - Automatic `template(body, ..)` wrapping with document properties passed as
+//!   named arguments (filtered to declared params when no sink is present, or
+//!   all properties when a `..` sink is declared), metadata visibility with and
+//!   without `#context`, defaults (`root`/`dir`/`page`), `#show:` stacking,
+//!   missing export / explicit opt-out, and error diagnostics.
+//! - Inline `document(...)` wrapping, single-wrapping, metadata-change
+//!   re-wrapping, contextual lookups, and fixed-point convergence.
 //! - Global `template` module (`#import template: ...`, `#template.foo`),
 //!   empty implicit fallback, no recursive bootstrap, and non-shadowing of
 //!   project `/templates/...`.
@@ -69,22 +71,63 @@ fn tiny_png() -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn dispatch_uses_default_kinds_explicit_kind_and_exposes_metadata() {
+fn template_receives_all_document_properties_as_kwargs_without_context() {
     let (ctx, _dir) = site(&[
         (
             "templates/lib.typ",
             r#"
-#let shell(tag, body) = context html.html({
-  html.head(html.title(if document.title == none { "untitled" } else { plain-text(document.title) }))
-  html.body({
-    html.div(class: "meta", tag + "|" + document.kind + "|" + document.output + "|" + document.url() + "|" + document.extra.at("badge", default: "none"))
-    body
+#let template(
+  body,
+  url: none,
+  output: none,
+  source: none,
+  title: none,
+  date: none,
+  description: none,
+  kind: none,
+  draft: false,
+  extra: "SENTINEL",
+  redirect: none,
+  redirect-status: 302,
+  ..rest,
+) = {
+  let tag = if kind == "root" { "ROOT" }
+    else if kind == "dir" { "DIR" }
+    else if kind == "page" { "PAGE" }
+    else if kind == "post" { "POST" }
+    else { "OTHER" }
+  html.html({
+    html.head({
+      html.title(if title == none { "untitled" } else { plain-text(title) })
+      if redirect != none {
+        html.meta(http-equiv: "refresh", content: "0; url=" + redirect)
+        html.link(rel: "canonical", href: redirect)
+      }
+    })
+    html.body({
+      html.div(
+        class: "meta",
+        tag
+          + "|" + kind
+          + "|" + output
+          + "|" + url
+          + "|" + if source == none { "none" } else { source }
+          + "|" + if date == none { "nodate" } else { date.display("[year]-[month]-[day]") }
+          + "|" + if description == none { "nodesc" } else { plain-text(description) }
+          + "|" + repr(draft)
+          + "|" + repr(type(extra)) + ":" + extra.at("badge", default: "none")
+          + "|" + if redirect == none { "none" } else { redirect }
+          + "|" + str(redirect-status)
+          + "|rest=" + str(rest.named().len()),
+      )
+      context {
+        let me = documents().find(d => d.output == output)
+        html.div(class: "listing-extra", "LISTING_EXTRA=" + repr(me.extra))
+      }
+      body
+    })
   })
-})
-#let root-template(body) = shell("ROOT", body)
-#let dir-template(body) = shell("DIR", body)
-#let page-template(body) = shell("PAGE", body)
-#let post-template(body) = shell("POST", body)
+}
 "#,
         ),
         (
@@ -101,7 +144,19 @@ fn dispatch_uses_default_kinds_explicit_kind_and_exposes_metadata() {
         ),
         (
             "content/blog/hello.typ",
-            "#set document(title: \"Hello\", kind: \"post\", extra: (badge: \"featured\"))\nPost body",
+            concat!(
+                "#set document(\n",
+                "  title: \"Hello\",\n",
+                "  date: datetime(year: 2026, month: 4, day: 12),\n",
+                "  description: [A short summary],\n",
+                "  kind: \"post\",\n",
+                "  draft: true,\n",
+                "  extra: (badge: \"featured\"),\n",
+                "  redirect: \"/elsewhere/\",\n",
+                "  redirect-status: 301,\n",
+                ")\n",
+                "Post body\n",
+            ),
         ),
     ]);
 
@@ -109,63 +164,225 @@ fn dispatch_uses_default_kinds_explicit_kind_and_exposes_metadata() {
     let home = page(&outputs, "index.html");
     assert!(home.contains("<title>Home</title>"), "{home}");
     assert!(
-        home.contains("ROOT|root|/index.html|https://example.com/|none"),
+        home.contains(
+            "ROOT|root|/index.html|https://example.com/|/content/main.typ|nodate|nodesc|false|dictionary:none|none|302|rest=0"
+        ),
         "{home}"
     );
+    assert!(home.contains("LISTING_EXTRA=none"), "{home}");
     assert!(home.contains("Home body"), "{home}");
 
     let dir = page(&outputs, "blog/index.html");
     assert!(dir.contains("<title>Blog</title>"), "{dir}");
     assert!(
-        dir.contains("DIR|dir|/blog/index.html|https://example.com/blog/|none"),
+        dir.contains(
+            "DIR|dir|/blog/index.html|https://example.com/blog/|/content/blog/main.typ|nodate|nodesc|false|dictionary:none|none|302|rest=0"
+        ),
         "{dir}"
     );
 
     let about = page(&outputs, "about/index.html");
     assert!(about.contains("<title>About</title>"), "{about}");
     assert!(
-        about.contains("PAGE|page|/about/index.html|https://example.com/about/|none"),
+        about.contains(
+            "PAGE|page|/about/index.html|https://example.com/about/|/content/about.typ|nodate|nodesc|false|dictionary:none|none|302|rest=0"
+        ),
         "{about}"
     );
 
     let post = page(&outputs, "blog/hello/index.html");
     assert!(post.contains("<title>Hello</title>"), "{post}");
     assert!(
-        post.contains("POST|post|/blog/hello/index.html|https://example.com/blog/hello/|featured"),
+        post.contains(
+            "POST|post|/blog/hello/index.html|https://example.com/blog/hello/|/content/blog/hello.typ|2026-04-12|A short summary|true|dictionary:featured|/elsewhere/|301|rest=0"
+        ),
         "{post}"
     );
 }
 
 #[test]
-fn unmatched_kind_leaves_page_unchanged_without_page_template_fallback() {
-    let (ctx, _dir) = site(&[
+fn template_without_sink_receives_only_declared_params_and_supports_with_and_sink() {
+    let (ctx, dir) = site(&[
+        // 1. Body-only template without `..` sink works cleanly.
         (
             "templates/lib.typ",
-            r#"#let page-template(body) = html.html(html.body(html.div(class: "wrapped", body)))"#,
+            r#"#let template(body) = html.div(class: "body-only", body)"#,
         ),
-        ("content/main.typ", "Root content"),
-        ("content/normal.typ", "Normal content"),
         (
-            "content/raw.typ",
-            "#set document(kind: \"raw\")\nRaw content",
+            "content/main.typ",
+            "#set document(title: \"Hello\", extra: (k: 1))\nBody text",
         ),
+    ]);
+    let outputs = render_site(&ctx).expect("body-only template without sink");
+    let html = page(&outputs, "index.html");
+    assert!(
+        html.contains("class=\"body-only\"") && html.contains("Body text"),
+        "{html}"
+    );
+
+    // 2. Subset of named params without `..` sink receives only those params.
+    write(
+        dir.path(),
+        "templates/lib.typ",
+        r#"#let template(body, title: none, kind: none) = html.div(class: kind, [#title: #body])"#,
+    );
+    let outputs = render_site(&ctx).expect("subset kwargs without sink");
+    let html = page(&outputs, "index.html");
+    assert!(
+        html.contains("class=\"root\"") && html.contains("Hello: Body text"),
+        "{html}"
+    );
+
+    // 3. Partial application via `.with(..)` keeps custom bound args and receives declared doc kwargs.
+    write(
+        dir.path(),
+        "templates/lib.typ",
+        r#"
+#let shell(body, brand: "Default", title: none) = html.div(class: brand, [#title | #body])
+#let template = shell.with(brand: "Acme")
+"#,
+    );
+    let outputs = render_site(&ctx).expect("partial application via .with");
+    let html = page(&outputs, "index.html");
+    assert!(
+        html.contains("class=\"Acme\"") && html.contains("Hello | Body text"),
+        "{html}"
+    );
+
+    // 4. Sink `..meta` receives all document properties via named/field access.
+    write(
+        dir.path(),
+        "templates/lib.typ",
+        r#"#let template(body, ..meta) = html.div(class: meta.kind, [#meta.title | #meta.output | #meta.named().len() | #body])"#,
+    );
+    let outputs = render_site(&ctx).expect("sink receives all kwargs");
+    let html = page(&outputs, "index.html");
+    assert!(
+        html.contains("class=\"root\"")
+            && html.contains("Hello | /index.html | 11 | Body text"),
+        "{html}"
+    );
+
+    // 5. Native/element function alias (e.g. `html.div.with(...)`) does NOT
+    //    pick up colliding native attributes like HTML `title: str`.
+    write(
+        dir.path(),
+        "templates/lib.typ",
+        r#"#let template = html.div.with(class: "native-shell")"#,
+    );
+    let outputs = render_site(&ctx).expect("native element .with alias");
+    let html = page(&outputs, "index.html");
+    assert!(
+        html.contains("class=\"native-shell\"") && html.contains("Body text"),
+        "{html}"
+    );
+}
+
+#[test]
+fn inline_template_errors_defer_until_metadata_converges() {
+    // Pass 1 discovers the inline document before `asset.file("meta.json").read()`
+    // resolves (empty string -> `extra: (:)`). Accessing `extra.label` directly in
+    // `template` fails on that preliminary pass, but must succeed once the asset
+    // resolves and updates the inline document's metadata.
+    let (ctx, dir) = site(&[
+        ("content/meta.json", r#"{"label":"CONVERGED_LABEL"}"#),
+        (
+            "templates/lib.typ",
+            r#"
+#let template(body, kind: none, extra: (:)) = {
+  if kind == "card" {
+    html.div(class: "card", [LABEL=#extra.label | #body])
+  } else {
+    body
+  }
+}
+"#,
+        ),
+        (
+            "content/main.typ",
+            r#"
+#context {
+  let raw = asset.file("meta.json").read()
+  let meta = if raw != "" { json(bytes(raw)) } else { (:) }
+  document(output: "card/index.html", kind: "card", extra: meta)[Card body]
+}
+"#,
+        ),
+    ]);
+
+    let outputs = render_site(&ctx).expect("deferred inline template error should converge");
+    let card = page(&outputs, "card/index.html");
+    assert!(
+        card.contains("LABEL=CONVERGED_LABEL") && card.contains("Card body"),
+        "{card}"
+    );
+
+    // A genuine error that persists after convergence must still fail the build.
+    write(dir.path(), "content/meta.json", r#"{"other":"value"}"#);
+    let err = render_site(&ctx)
+        .err()
+        .expect("persistent inline template error should fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("templates/lib.typ") && msg.contains("label"),
+        "unexpected error:\n{msg}"
+    );
+}
+
+#[test]
+fn missing_template_export_or_explicit_return_body_leaves_pages_unwrapped() {
+    // A helper-only `templates/lib.typ` (no `template` export, even if legacy
+    // `page-template` exists) does not wrap pages.
+    let (ctx, dir) = site(&[
+        (
+            "templates/lib.typ",
+            r#"
+#let badge(x) = html.span(class: "badge", x)
+#let page-template(body) = html.div(class: "legacy", body)
+"#,
+        ),
+        ("content/main.typ", "#template.badge[hi] Root content"),
+        ("content/normal.typ", "Normal content"),
     ]);
 
     let outputs = render_site(&ctx).expect("render");
     let root = page(&outputs, "index.html");
-    assert!(root.contains("Root content"), "{root}");
     assert!(
-        !root.contains("class=\"wrapped\""),
-        "root fell back to page-template:\n{root}"
+        root.contains("Root content") && root.contains("class=\"badge\""),
+        "{root}"
+    );
+    assert!(!root.contains("class=\"legacy\""), "{root}");
+
+    let normal = page(&outputs, "normal/index.html");
+    assert!(
+        normal.contains("Normal content") && !normal.contains("class=\"legacy\""),
+        "{normal}"
     );
 
+    // With `template` exported, per-page opt-out is explicit in user code.
+    write(
+        dir.path(),
+        "templates/lib.typ",
+        r#"
+#let badge(x) = html.span(class: "badge", x)
+#let template(body, kind: none) = {
+  if kind == "raw" { return body }
+  html.html(html.body(html.div(class: "wrapped", body)))
+}
+"#,
+    );
+    write(
+        dir.path(),
+        "content/raw.typ",
+        "#set document(kind: \"raw\")\nRaw content",
+    );
+
+    let outputs = render_site(&ctx).expect("render with explicit opt-out");
     let raw = page(&outputs, "raw/index.html");
-    assert!(raw.contains("Raw content"), "{raw}");
     assert!(
-        !raw.contains("class=\"wrapped\""),
-        "raw kind fell back to page-template:\n{raw}"
+        raw.contains("Raw content") && !raw.contains("class=\"wrapped\""),
+        "{raw}"
     );
-
     let normal = page(&outputs, "normal/index.html");
     assert!(
         normal.contains("class=\"wrapped\"") && normal.contains("Normal content"),
@@ -174,31 +391,18 @@ fn unmatched_kind_leaves_page_unchanged_without_page_template_fallback() {
 }
 
 #[test]
-fn matched_non_function_errors_while_unmatched_non_function_is_ignored() {
-    let (ctx, dir) = site(&[
-        (
-            "templates/lib.typ",
-            "#let unused-template = 123\n#let page-template(body) = html.div(class: \"ok\", body)",
-        ),
+fn non_function_template_export_errors() {
+    let (ctx, _dir) = site(&[
+        ("templates/lib.typ", "#let template = 123"),
         ("content/page.typ", "Hi"),
     ]);
 
-    // Unmatched non-function export does not error.
-    let outputs = render_site(&ctx).expect("unmatched non-function should be ignored");
-    assert!(page(&outputs, "page/index.html").contains("class=\"ok\""));
-
-    // Matching the non-function export produces an error naming it.
-    write(
-        dir.path(),
-        "content/bad.typ",
-        "#set document(kind: \"unused\")\nBoom",
-    );
     let err = render_site(&ctx)
         .err()
-        .expect("matched non-function should fail");
+        .expect("non-function `template` export should fail");
     let msg = err.to_string();
     assert!(
-        msg.contains("unused-template") && msg.contains("function"),
+        msg.contains("template") && msg.contains("function"),
         "unexpected error:\n{msg}"
     );
 }
@@ -206,7 +410,7 @@ fn matched_non_function_errors_while_unmatched_non_function_is_ignored() {
 #[test]
 fn template_runtime_and_arity_errors_use_native_diagnostics() {
     let (ctx, dir) = site(&[
-        ("templates/lib.typ", "#let page-template() = [no args]"),
+        ("templates/lib.typ", "#let template() = [no args]"),
         ("content/a.typ", "Hello"),
     ]);
     let err = render_site(&ctx).err().expect("arity mismatch should fail");
@@ -219,7 +423,7 @@ fn template_runtime_and_arity_errors_use_native_diagnostics() {
     write(
         dir.path(),
         "templates/lib.typ",
-        "#let page-template(body) = panic(\"template exploded\")",
+        "#let template(body) = panic(\"template exploded\")",
     );
     let err = render_site(&ctx).err().expect("runtime panic should fail");
     let msg = err.to_string();
@@ -230,16 +434,23 @@ fn template_runtime_and_arity_errors_use_native_diagnostics() {
 }
 
 #[test]
-fn inner_show_rules_stack_inside_outer_template_wrapper() {
+fn inner_show_rules_stack_inside_outer_template_wrapper_with_conditional_rules() {
     let (ctx, _dir) = site(&[
         (
             "templates/lib.typ",
             r#"
-#let page-template(body) = {
+#let template(body, kind: none, title: none) = {
   show "alpha": "ALPHA"
-  context html.html({
-    html.head(html.title(plain-text(document.title)))
-    html.body(html.div(class: "outer", body))
+  html.html({
+    html.head(html.title(if title == none { "" } else { plain-text(title) }))
+    html.body(html.div(class: "outer", {
+      if kind == "special" {
+        show "gamma": "GAMMA"
+        body
+      } else {
+        body
+      }
+    }))
   })
 }
 "#,
@@ -247,11 +458,18 @@ fn inner_show_rules_stack_inside_outer_template_wrapper() {
         (
             "content/stacked.typ",
             r#"
-#set document(title: "Stacked Page")
+#set document(title: "Stacked Page", kind: "special")
 #show "beta": "BETA"
 #show: body => html.div(class: "inner", body)
 
-alpha and beta
+alpha and beta and gamma
+"#,
+        ),
+        (
+            "content/plain.typ",
+            r#"
+#set document(title: "Plain Page")
+alpha and gamma
 "#,
         ),
     ]);
@@ -262,7 +480,11 @@ alpha and beta
     let outer = html.find("class=\"outer\"").expect("outer wrapper");
     let inner = html.find("class=\"inner\"").expect("inner wrapper");
     assert!(outer < inner, "template must be outer wrapper:\n{html}");
-    assert!(html.contains("ALPHA and BETA"), "{html}");
+    assert!(html.contains("ALPHA and BETA and GAMMA"), "{html}");
+
+    let plain = page(&outputs, "plain/index.html");
+    assert!(plain.contains("<title>Plain Page</title>"), "{plain}");
+    assert!(plain.contains("ALPHA and gamma"), "{plain}");
 }
 
 // ---------------------------------------------------------------------------
@@ -276,21 +498,32 @@ fn inline_documents_wrap_once_with_resolved_kind_assets_and_convergence() {
         (
             "templates/lib.typ",
             r#"
-#let root-template(body) = html.html(html.body(html.div(class: "root-wrap", body)))
-#let page-template(body) = html.html(html.body(html.div(class: "page-wrap", body)))
-#let card-template(body) = context html.html({
-  html.head({
-    html.title(if document.title == none { "card" } else { plain-text(document.title) })
-    html.link(rel: "stylesheet", href: asset.sass("card.scss").url())
-  })
-  html.body({
-    html.div(
-      class: "card-wrap",
-      "CARD|" + document.kind + "|" + document.output + "|" + document.url() + "|count=" + str(documents().len()),
-    )
+#let template(body, kind: none, title: none, output: none, url: none) = {
+  if kind == "root" {
+    html.html(html.body(html.div(class: "root-wrap", body)))
+  } else if kind == "page" {
+    html.html(html.body(html.div(class: "page-wrap", {
+      if title != none { html.div(class: "page-title", title) }
+      body
+    })))
+  } else if kind == "card" {
+    html.html({
+      html.head({
+        html.title(if title == none { "card" } else { plain-text(title) })
+        context html.link(rel: "stylesheet", href: asset.sass("card.scss").url())
+      })
+      html.body({
+        context html.div(
+          class: "card-wrap",
+          "CARD|" + kind + "|" + output + "|" + url + "|count=" + str(documents().len()),
+        )
+        body
+      })
+    })
+  } else {
     body
-  })
-})
+  }
+}
 "#,
         ),
         (
@@ -302,14 +535,23 @@ Home prose.
 // Inline without `kind:` on `content/main.typ` must default to `"page"`, NOT `"root"`.
 #document(output: "plain-child/index.html", title: "Plain Child")[Plain child body]
 
-// Explicit kind with template that uses contextual metadata, documents(), and assets.
+// Explicit kind with template that uses direct kwargs, documents(), and assets.
 #document(output: "card/index.html", kind: "card", title: "My Card")[Card body]
 
 // URL-only inline document (never shown).
 #context html.a(href: document(output: auto, kind: "card", title: "Auto Card")[Auto body].url())[link]
 
-// Unmatched kind opts out.
+// Explicit opt-out kind.
 #document(output: "raw-child/index.html", kind: "raw")[Raw child]
+
+// Context-generated inline document whose title changes across fixed-point passes
+// while its output, kind, and body stay constant — proves inline wrap cache keys
+// on full document metadata, not only `(output, kind, body)`.
+#context document(
+  output: "dynamic-meta/index.html",
+  kind: "page",
+  title: "TOTAL=" + str(documents().len()),
+)[Constant body]
 
 // Context-generated inline document driven by documents().
 #context for d in documents().filter(d => d.kind == "card" and d.output == "/card/index.html") {
@@ -328,11 +570,11 @@ Home prose.
     assert_eq!(
         plain_child.matches("class=\"page-wrap\"").count(),
         1,
-        "inline child without kind should use page-template once:\n{plain_child}"
+        "inline child without kind should receive kind=\"page\" once:\n{plain_child}"
     );
     assert!(
         !plain_child.contains("root-wrap"),
-        "inline child on main.typ leaked root-template:\n{plain_child}"
+        "inline child on main.typ leaked root kind:\n{plain_child}"
     );
 
     let card = page(&outputs, "card/index.html");
@@ -343,7 +585,7 @@ Home prose.
     );
     assert!(card.contains("<title>My Card</title>"), "{card}");
     assert!(
-        card.contains("CARD|card|/card/index.html|https://example.com/card/|count=6"),
+        card.contains("CARD|card|/card/index.html|https://example.com/card/|count=7"),
         "{card}"
     );
     assert!(
@@ -371,6 +613,17 @@ Home prose.
         "{raw_child}"
     );
 
+    let dynamic_meta = page(&outputs, "dynamic-meta/index.html");
+    assert_eq!(
+        dynamic_meta.matches("class=\"page-wrap\"").count(),
+        1,
+        "{dynamic_meta}"
+    );
+    assert!(
+        dynamic_meta.contains("TOTAL=7"),
+        "inline document whose title changed across passes used stale wrapped cache:\n{dynamic_meta}"
+    );
+
     let generated = page(&outputs, "generated/index.html");
     assert_eq!(
         generated.matches("class=\"page-wrap\"").count(),
@@ -391,7 +644,7 @@ fn template_module_exposes_exports_and_never_shadows_project_templates_dir() {
             "templates/lib.typ",
             r#"
 #let note(body) = html.div(class: "project-note", body)
-#let page-template(body) = html.div(class: "project-wrap", body)
+#let template(body, kind: none) = if kind == "page" { html.div(class: "project-wrap", body) } else { body }
 "#,
         ),
         ("templates/local.typ", r#"#let local-tag = "FROM-PROJECT""#),
@@ -428,7 +681,7 @@ fn template_module_exposes_exports_and_never_shadows_project_templates_dir() {
         "lib.typ",
         r#"
 #let note(body) = html.div(class: "ext-note", body)
-#let root-template(body) = html.div(class: "ext-wrap", body)
+#let template(body) = html.div(class: "ext-wrap", body)
 "#,
     );
     ctx.template = Some(ext_dir.path().canonicalize().unwrap());
@@ -585,7 +838,7 @@ console.log(themeVal, siteVal, rawNote);
 #import "parts.typ": part-label
 #import "/templates/site_cfg.typ": brand
 
-#let root-template(body) = context html.html({
+#let template(body) = context html.html({
   html.head({
     html.link(rel: "stylesheet", href: asset.sass("styles/theme.scss").url())
     html.link(rel: "stylesheet", href: asset.sass("/sass/site.scss").url())
@@ -680,7 +933,7 @@ fn external_template_confines_filesystem_access() {
     write(
         &theme_root,
         "lib.typ",
-        "#let root-template(body) = [#read(\"../secret.txt\") #body]",
+        "#let template(body) = [#read(\"../secret.txt\") #body]",
     );
     let mut ctx = TwylaContext::new(&site_root, None).unwrap();
     ctx.template = Some(theme_root.canonicalize().unwrap());
@@ -698,7 +951,7 @@ fn external_template_confines_filesystem_access() {
     write(
         &theme_root,
         "lib.typ",
-        "#let root-template(body) = context [#asset.sass(\"style.scss\").url() #body]",
+        "#let template(body) = context [#asset.sass(\"style.scss\").url() #body]",
     );
     assert!(
         render_site(&ctx).is_err(),
@@ -714,7 +967,7 @@ fn external_template_confines_filesystem_access() {
     write(
         &theme_root,
         "lib.typ",
-        "#let root-template(body) = context [#asset.js(\"app.js\").url() #body]",
+        "#let template(body) = context [#asset.js(\"app.js\").url() #body]",
     );
     assert!(
         render_site(&ctx).is_err(),
@@ -729,7 +982,7 @@ fn external_template_confines_filesystem_access() {
         write(
             &theme_root,
             "lib.typ",
-            "#let root-template(body) = [#read(\"escape.txt\") #body]",
+            "#let template(body) = [#read(\"escape.txt\") #body]",
         );
         assert!(
             render_site(&ctx).is_err(),
@@ -739,7 +992,7 @@ fn external_template_confines_filesystem_access() {
         write(
             &theme_root,
             "lib.typ",
-            "#let root-template(body) = context [#asset.file(\"escape.txt\").url() #body]",
+            "#let template(body) = context [#asset.file(\"escape.txt\").url() #body]",
         );
         assert!(
             render_site(&ctx).is_err(),
@@ -757,7 +1010,7 @@ fn on_disk_asset_cache_isolates_external_templates() {
     write(
         theme_a.path(),
         "lib.typ",
-        "#let root-template(body) = context html.html({ html.head(html.link(rel: \"stylesheet\", href: asset.sass(\"style.scss\").url())); html.body(body) })",
+        "#let template(body) = context html.html({ html.head(html.link(rel: \"stylesheet\", href: asset.sass(\"style.scss\").url())); html.body(body) })",
     );
 
     let theme_b = tempfile::tempdir().unwrap();
@@ -765,7 +1018,7 @@ fn on_disk_asset_cache_isolates_external_templates() {
     write(
         theme_b.path(),
         "lib.typ",
-        "#let root-template(body) = context html.html({ html.head(html.link(rel: \"stylesheet\", href: asset.sass(\"style.scss\").url())); html.body(body) })",
+        "#let template(body) = context html.html({ html.head(html.link(rel: \"stylesheet\", href: asset.sass(\"style.scss\").url())); html.body(body) })",
     );
 
     let css_of = |outputs: &Outputs| -> String {
@@ -812,7 +1065,7 @@ fn watch_session_tracks_implicit_creation_deletion_and_external_theme_edits() {
     write(
         dir.path(),
         "templates/lib.typ",
-        "#import \"parts.typ\": tag\n#let root-template(body) = html.div(class: \"WRAP-\" + tag, body)",
+        "#import \"parts.typ\": tag\n#let template(body) = html.div(class: \"WRAP-\" + tag, body)",
     );
     let r2 = session.render();
     assert!(page(r2.result.as_ref().unwrap(), "index.html").contains("WRAP-V1"));
@@ -839,7 +1092,7 @@ fn watch_session_tracks_implicit_creation_deletion_and_external_theme_edits() {
         "lib.typ",
         r#"
 #import "parts.typ": label
-#let root-template(body) = context html.div(
+#let template(body) = context html.div(
   class: label,
   { html.style(asset.sass("theme.scss").read()); body },
 )
@@ -937,7 +1190,7 @@ fn cli_local_template_resolves_relative_to_caller_cwd() {
     write(
         &caller_cwd,
         "my-theme/lib.typ",
-        "#let root-template(body) = html.div(class: \"from-caller-cwd\", body)",
+        "#let template(body) = html.div(class: \"from-caller-cwd\", body)",
     );
 
     let out = run_twyla_build(&caller_cwd, &site_root, &out_dir, "my-theme", false, None);
@@ -970,17 +1223,17 @@ fn remote_git_template_cache_offline_reuse_update_ref_switches_and_subdirs() {
     write(
         &work,
         "lib.typ",
-        "#let root-template(body) = html.div(class: \"THEME-V1\", body)",
+        "#let template(body) = html.div(class: \"THEME-V1\", body)",
     );
     write(
         &work,
         "themes/nested/deep/lib.typ",
-        "#let root-template(body) = html.div(class: \"DEEP-V1\", body)",
+        "#let template(body) = html.div(class: \"DEEP-V1\", body)",
     );
     write(
         &work,
         "themes/alt/lib.typ",
-        "#let root-template(body) = html.div(class: \"ALT-V1\", body)",
+        "#let template(body) = html.div(class: \"ALT-V1\", body)",
     );
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "v1"]);
@@ -993,12 +1246,12 @@ fn remote_git_template_cache_offline_reuse_update_ref_switches_and_subdirs() {
     write(
         &work,
         "lib.typ",
-        "#let root-template(body) = html.div(class: \"THEME-V2\", body)",
+        "#let template(body) = html.div(class: \"THEME-V2\", body)",
     );
     write(
         &work,
         "themes/alt/lib.typ",
-        "#let root-template(body) = html.div(class: \"ALT-V2\", body)",
+        "#let template(body) = html.div(class: \"ALT-V2\", body)",
     );
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "v2"]);
@@ -1009,12 +1262,12 @@ fn remote_git_template_cache_offline_reuse_update_ref_switches_and_subdirs() {
     write(
         &work,
         "lib.typ",
-        "#let root-template(body) = html.div(class: \"THEME-V3\", body)",
+        "#let template(body) = html.div(class: \"THEME-V3\", body)",
     );
     write(
         &work,
         "themes/nested/deep/lib.typ",
-        "#let root-template(body) = html.div(class: \"DEEP-V3\", body)",
+        "#let template(body) = html.div(class: \"DEEP-V3\", body)",
     );
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "v3"]);
@@ -1095,7 +1348,7 @@ fn remote_git_template_cache_offline_reuse_update_ref_switches_and_subdirs() {
     write(
         &work,
         "lib.typ",
-        "#let root-template(body) = html.div(class: \"THEME-V4\", body)",
+        "#let template(body) = html.div(class: \"THEME-V4\", body)",
     );
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "v4"]);
@@ -1214,7 +1467,11 @@ fn wrapper_sees_final_metadata_without_retroactive_body_styles() {
     let (ctx, _dir) = site(&[
         (
             "templates/lib.typ",
-            r#"#let root-template(body) = context [#if document.extra == none and document.title == [Later] [FINAL] #body]"#,
+            r#"#let template(body, title: none, extra: (:)) = [
+  #if extra == none and title == [Later] [ARG-FINAL]
+  #context if document.extra == none and document.title == [Later] [CTX-FINAL]
+  #body
+]"#,
         ),
         (
             "content/main.typ",
@@ -1225,7 +1482,7 @@ fn wrapper_sees_final_metadata_without_retroactive_body_styles() {
     ]);
     let outputs = render_site(&ctx).unwrap();
     let html = page(&outputs, "index.html");
-    for marker in ["FINAL", "EARLY", "LATE"] {
+    for marker in ["ARG-FINAL", "CTX-FINAL", "EARLY", "LATE"] {
         assert!(html.contains(marker), "{html}");
     }
 }
@@ -1249,7 +1506,7 @@ fn watch_recovers_after_denied_template_import_is_repaired() {
     write(
         &root,
         "part.typ",
-        "#let root-template(body) = [REPAIRED #body]",
+        "#let template(body) = [REPAIRED #body]",
     );
     let outputs = session.render().result.unwrap();
     assert!(page(&outputs, "index.html").contains("REPAIRED"));

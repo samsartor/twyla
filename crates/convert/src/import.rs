@@ -9,7 +9,7 @@
 //! maintained md↔typ sync. Coverage targets the personal-site corpus:
 //!
 //! - TOML frontmatter (`+++ … +++`) → `#set document(..)` (templates are
-//!   applied automatically from the active template's `{kind}-template`).
+//!   applied automatically from the active template's `template(body, ..)`).
 //! - Headings (with a `<slug>` label), paragraphs, blockquotes, rules,
 //!   ordered/unordered lists, fenced/inline code, emphasis, strong,
 //!   strikethrough, soft/hard breaks.
@@ -39,9 +39,9 @@ use twyla_html as html;
 
 /// Convert a zola markdown source into a typst draft.
 ///
-/// `kind` is retained for signature compatibility (automatic `{kind}-template`
-/// dispatch now uses the page's resolved kind without emitting a manual
-/// `#show: {kind}-template` or `#import "/templates/lib.typ": *`).
+/// `kind` is retained for signature compatibility (automatic `template(body, ..)`
+/// wrapping now receives the page's resolved kind without emitting a manual
+/// `#show: page-template` or `#import "/templates/lib.typ": *`).
 /// `output` is an optional explicit output path: when zola's route diverges
 /// from twyla's filename-derived default (e.g. an underscore that zola
 /// slugifies to a hyphen), the convert harness passes it through so the draft
@@ -1305,8 +1305,8 @@ fn assemble(meta: &Meta, body: &str, summary: Option<&str>, output: Option<&str>
     writeln!(out).unwrap();
 
     // Page metadata lives on the document, where twyla harvests it for
-    // listings/feeds, dispatches `{kind}-template` automatically, and exposes
-    // it to templates via `#context document.*`.
+    // listings/feeds, passes it to `template(body, ..)` automatically, and
+    // exposes it to content via `#context document.*`.
     writeln!(out, "#set document(").unwrap();
     writeln!(out, "  title: \"{}\",", esc(&meta.title)).unwrap();
     // A `<!-- more -->` summary (rendered typst content) wins over a frontmatter

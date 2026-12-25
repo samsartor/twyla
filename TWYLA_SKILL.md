@@ -20,8 +20,9 @@ headings, or generate additional pages inside `#context` loops.
   `plain-text` for literal markup or stripped text.
 - **Templates**: Shared layouts and components live in `templates/lib.typ` (or
   `--template <dir|git>`). Its exports become the global `template` module, and
-  Twyla automatically wraps each page with the `{kind}-template(body)` matching
-  its `document.kind` (`root`, `dir`, `page`, or custom).
+  Twyla automatically wraps each page with its exported `template(body, ..)`
+  function, passing the page's document properties (such as `kind`, `title`,
+  and `extra`) as named arguments.
 - **Assets**: Non-HTML resources (images, SVGs, Sass/SCSS, JS/TS bundles,
   standalone Typst outputs like PDFs or diagrams, and verbatim files/data) go
   through the `asset` module. Assets are content-addressed, built in parallel,
@@ -49,7 +50,7 @@ Consult the specific reference page you need:
 - [Documents & pages](https://twyla.dev/reference/documents/) — project layout, routing, `#set document(..)`, inline documents, redirects
 - [Assets](https://twyla.dev/reference/assets/) — `asset.*` constructors, default HTML rendering, `.url()`/`.read()`, output path policies
 - [JavaScript & TypeScript](https://twyla.dev/reference/javascript/) — `asset.js` (rolldown), code splitting, asset queries, workers, `import.meta`
-- [HTML & templates](https://twyla.dev/reference/templates/) — built-in HTML rules, automatic `{kind}-template` wrapping, local/Git themes
+- [HTML & templates](https://twyla.dev/reference/templates/) — built-in HTML rules, automatic `template(body, ..)` wrapping, local/Git themes
 - [Migrating an existing site](https://twyla.dev/reference/migrating/) — `twyla convert`, diff rules, and CommonMark → Typst gotchas
 - [API Extensions](https://twyla.dev/reference/api/) — reflected signatures for `document`, `documents`, `asset.*`, `raw-html`, `plain-text`, `sys.*`
 - [CLI](https://twyla.dev/reference/cli/) — global flags, environment variables, `serve`, `build`, `convert`, `md2typ`
@@ -77,9 +78,10 @@ twyla convert --verify --base-url https://example.com      # 4. diff + link audi
 - **Build a component library, not translated templates.** A line-by-line port
   of Tera/Go templates produces awkward Typst. Split site chrome, reusable UI
   components, and shortcode functions into small modules under `templates/`,
-  re-export them from `templates/lib.typ`, and keep each `{kind}-template`
-  short. Pages are wrapped automatically — do not add manual
-  `#show: page-template` calls (use `#import template: ...` for helpers).
+  re-export them from `templates/lib.typ`, and keep `template(body, ..)`
+  short (branching on `kind` as needed). Pages are wrapped automatically — do
+  not add manual `#show: page-template` calls (use `#import template: ...` for
+  helpers).
 - **`twyla convert` gives you a starting point, not a maintained source.** Once
   a page is drafted, treat the `.typ` file as yours and edit it directly rather
   than trying to coax the importer into perfection. Avoid `--overwrite` once

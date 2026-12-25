@@ -77,20 +77,19 @@
 // GitHub source link in `.page-head`. The label's `id` goes on `.page-head`
 // (where Typst also attaches it when targeted by `#link(<label>)`), avoiding
 // duplicate `id`s and keeping the link out of a `<p>` wrapper.
-#let reference-page-heading(it) = context {
-  let src = document.source()
+#let reference-page-heading(it, source: none) = {
   let id-attr = if it.has("label") { (id: str(it.label)) } else { (:) }
   html.div(class: "page-head", ..id-attr, {
     html.h1(it.body)
-    if src != none {
+    if source != none {
       html.elem(
         "a",
         attrs: (
           class: "page-source-link",
-          href: github-source-base + src,
+          href: github-source-base + source,
           target: "_blank",
           rel: "noopener external",
-          title: "View Typst source on GitHub (doc" + src + ")",
+          title: "View Typst source on GitHub (doc" + source + ")",
           "aria-label": "View Typst source on GitHub",
         ),
         source-icon-svg,
@@ -396,7 +395,7 @@
     output: "/reference/templates/index.html",
     href: "/reference/templates/",
     title: "HTML & templates",
-    summary: "Typst's html module, templates/lib.typ wrapping by kind, and remote themes.",
+    summary: "Typst's html module, automatic template(body, ..) wrapping, and remote themes.",
     children: (
       (title: "Templates & themes", anchor: "templates"),
     ),
@@ -490,8 +489,7 @@
 
 // Persistent multi-page Reference sidebar. Highlights the current page and
 // expands its in-page sections (or nested API items on `/reference/api/`).
-#let reference-sidebar() = context {
-  let current = document.output
+#let reference-sidebar(current) = {
   let is-overview = current == "/reference/index.html"
   html.div(class: "toc-title", html.a(
     href: "/reference/",
@@ -589,8 +587,7 @@
 }
 
 // Previous / Next page links rendered at the bottom of every Reference page.
-#let reference-pager() = context {
-  let current = document.output
+#let reference-pager(current) = {
   let idx = reference-pages.position(p => p.output == current)
   if idx == none { return }
   let prev = if idx > 0 { reference-pages.at(idx - 1) } else { none }
