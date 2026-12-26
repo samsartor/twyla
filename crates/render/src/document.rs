@@ -179,7 +179,8 @@ impl Hasher for Sha256Hasher {
 /// - *Inline pages (`#document(..)[body]`)*: called as a constructor inside
 ///   another page or loop to emit an additional HTML page. The element renders
 ///   nothing where it sits; Twyla hoists its body to its own output path and
-///   wraps it with `{kind}-template(body)` like any file page.
+///   wraps it with the active template's `template(body, ..)` like any file
+///   page.
 ///
 /// Setting metadata on a content file:
 ///
@@ -239,13 +240,9 @@ pub struct TwylaDocument {
     /// HTML attribute such as `<meta name="description">`.
     pub description: Option<Content>,
 
-    /// Classifies the page for listings and selects the automatic template
-    /// wrapper `{kind}-template(body)` from the active template (see
+    /// Classifies the page for listings and template branching (passed as the
+    /// `kind:` named argument to `template(body, ..)` — see
     /// #link(<templates>)[Templates & themes]).
-    ///
-    /// If the active template does not export `{kind}-template`, the page
-    /// renders unwrapped. There is no fallback to `page-template`, so a custom
-    /// kind can intentionally opt a page out of automatic wrapping.
     ///
     /// When `auto`, defaults from the source filename (or `"page"` for an
     /// inline `document(..)`):
@@ -262,11 +259,11 @@ pub struct TwylaDocument {
     /// Arbitrary author-defined metadata (commonly a dictionary of tags,
     /// categories, or theme options).
     ///
-    /// On the page itself, `#context document.extra` defaults to an empty
-    /// dictionary `(:)`, so templates can call
-    /// `document.extra.at("tags", default: ())` without checking for `none`. In
-    /// #link(<documents>)[`documents()`], file pages that did not set `extra`
-    /// report `none`.
+    /// On the page itself (and in the `extra:` named argument passed to
+    /// `template(body, ..)`), `extra` defaults to an empty dictionary `(:)`, so
+    /// templates can call `extra.at("tags", default: ())` without checking for
+    /// `none`. In #link(<documents>)[`documents()`], file pages that did not
+    /// set `extra` report `none`.
     #[default(Value::Dict(Dict::new()))]
     pub extra: Value,
 

@@ -12,10 +12,11 @@ use indicatif::MultiProgress;
 use typst::World;
 use typst::diag::{HintedString, Severity, SourceDiagnostic, SourceResult, StrResult, Warned};
 use typst::foundations::{
-    Args, BundlePath, Content, Context, Dynamic, IntoValue, Label, Module, NativeElement, Output,
-    Selector, SequenceElem, Smart, Str, StyleChain, StyledElem, Styles, Target, TargetElem, Value,
+    Arg, Args, BundlePath, ClosureParamInfo, Content, Context, Dynamic, IntoValue, Label, Module,
+    NativeElement, Output, ParamInfo, Selector, SequenceElem, Smart, Str, StyleChain, StyledElem,
+    Styles, Target, TargetElem, Value,
 };
-use typst::syntax::{FileId, Span, VirtualPath};
+use typst::syntax::{FileId, Span, Spanned, VirtualPath};
 use typst_bundle::Bundle;
 use typst_library::engine::{Engine, Route, Sink, Traced};
 use typst_library::introspection::{
@@ -55,7 +56,8 @@ pub struct CompiledBundle {
 
 /// Compile `pages` into a [`Bundle`] *and* harvest each page's twyla
 /// `document` metadata. Each source is evaluated exactly once; that single
-/// eval feeds both the harvest, `{kind}-template` wrapping, and relayout loop.
+/// eval feeds both the harvest, `template(body, ..)` wrapping, and relayout
+/// loop.
 pub fn compile_bundle(
     ctx: &TwylaContext,
     world: &dyn World,
@@ -117,7 +119,7 @@ fn compile_bundle_impl(
     };
 
     // Evaluate each file once, harvest its (documents-independent) `#set
-    // document` metadata, and apply the matching `{kind}-template(body)`
+    // document` metadata, and apply the active template's `template(body, ..)`
     // outer wrapper. Eval and file wrapping are fixed for the whole compile —
     // the relayout loop below only re-*realizes*. Inline / `#context`
     // `document(..)` calls inside these bodies are discovered later, via the
@@ -141,18 +143,26 @@ fn compile_bundle_impl(
         initial.set(TwylaDocument::draft, false);
         initial.set(TwylaDocument::redirect, None);
         initial.set(TwylaDocument::redirect_status, RedirectStatus(302));
+        // Omitted extra stays None in `documents()`, while both the Typst
+        // `document.extra` field and the `extra:` template argument default to
+        // an empty dictionary. Explicit `extra: none` survives.
+        let page_extra = if has_extra {
+            doc.extra.clone()
+        } else {
+            Value::Dict(Default::default())
+        };
         let wrapped = apply_template(
+            ctx,
             engine,
             template,
             &doc,
+            page_extra.clone(),
             doc.body.clone().styled_with_map(initial),
         )?;
         bar.inc(1);
-        // Omitted extra stays None in the listing, while the Typst field
-        // defaults to an empty dictionary. Explicit none must survive.
         let mut styles = metadata_styles(&doc);
         if !has_extra {
-            styles.set(TwylaDocument::extra, Value::Dict(Default::default()));
+            styles.set(TwylaDocument::extra, page_extra);
         }
         Ok(WrappedFile {
             doc,
@@ -186,20 +196,24 @@ fn compile_bundle_impl(
     })
 }
 
-/// Apply the exact `{resolved-kind}-template(body)` export from `template` as
-/// an outer wrapper around `body`.
+/// Apply the `template(body, ..)` export from `template` as an outer wrapper
+/// around `body`, passing resolved document properties as named arguments.
 ///
-/// - Missing export: leave `body` unchanged (no fallback to `page-template`).
-/// - Matched non-function: compilation error pointing at the binding.
-/// - Matched function: call via Typst with native diagnostics.
+/// - Missing export: leave `body` unchanged.
+/// - Exported non-function: compilation error pointing at the binding.
+/// - Exported function: if it declares an argument sink (`..` / `..args`), pass
+///   every document property; otherwise pass only the named parameters the
+///   function explicitly declares (so templates without `..` stay forwards-
+///   compatible as new properties are added).
 fn apply_template(
+    ctx: &TwylaContext,
     engine: &mut Engine,
     template: &Module,
     doc: &ResolvedDocument,
+    extra: Value,
     body: Content,
 ) -> SourceResult<Content> {
-    let export_name = eco_format!("{}-template", doc.kind);
-    let Some(binding) = template.scope().get(&export_name) else {
+    let Some(binding) = template.scope().get("template") else {
         return Ok(body);
     };
     let span = binding.span();
@@ -210,12 +224,12 @@ fn apply_template(
                 SourceDiagnostic::error(
                     span,
                     eco_format!(
-                        "expected `{export_name}` in template to be a function, found {}",
+                        "expected `template` in template to be a function, found {}",
                         other.ty()
                     ),
                 )
                 .with_hint(eco_format!(
-                    "matched page `/{}` with kind `{}`",
+                    "while wrapping page `/{}` (kind `{}`)",
                     doc.output,
                     doc.kind
                 ))
@@ -227,7 +241,48 @@ fn apply_template(
     } else {
         doc.span.0
     };
-    let args = Args::new(call_span, [body]);
+    let has_sink = func.params().any(|p| {
+        matches!(
+            p,
+            ParamInfo::Closure(info) if matches!(info.v, ClosureParamInfo::Sink { .. })
+        )
+    });
+    let accepted: HashSet<EcoString> = if has_sink {
+        HashSet::new()
+    } else {
+        func.params()
+            .filter_map(|p| match p {
+                ParamInfo::Closure(info) => match &info.v {
+                    ClosureParamInfo::Named { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mut args = Args::new(call_span, [body]);
+    let mut push_named = |name: &'static str, value: Value| {
+        if has_sink || accepted.contains(name) {
+            args.items.push(Arg {
+                span: call_span,
+                name: Some(Str::from(name)),
+                value: Spanned::new(value, call_span),
+            });
+        }
+    };
+    push_named("url", ctx.document_url(&doc.output).into_value());
+    push_named("output", present_output(&doc.output).into_value());
+    push_named("source", doc.source_path().into_value());
+    push_named("title", doc.title.clone().into_value());
+    push_named("date", doc.date.into_value());
+    push_named("description", doc.description.clone().into_value());
+    push_named("kind", doc.kind.clone().into_value());
+    push_named("draft", doc.draft.into_value());
+    push_named("extra", extra);
+    push_named("redirect", doc.redirect.clone().into_value());
+    push_named("redirect-status", doc.redirect_status.into_value());
+
     let value = func.call(engine, Context::none().track(), args)?;
     value
         .cast::<Content>()
@@ -432,34 +487,57 @@ fn compile_bundle_loop(
         ctx: ctx.clone(),
     };
     let mut history: Vec<TwylaIntrospector> = Vec::new();
-    // Cache wrapped inline document bodies by `(output, kind, body_hash)` so
-    // each distinct discovered inline body is wrapped at most once across
-    // fixed-point iterations without ever double-wrapping or mutating the
-    // unwrapped `ResolvedDocument` used for convergence comparisons.
-    let mut wrapped_inline: HashMap<(String, EcoString, u128), Content> = HashMap::new();
+    // Cache wrapped inline document bodies by `(output, doc_hash)` so each
+    // distinct discovered inline document (body + all metadata passed to
+    // `template(..)`) is wrapped at most once across fixed-point iterations
+    // without ever double-wrapping or mutating the unwrapped `ResolvedDocument`
+    // used for convergence comparisons.
+    let mut wrapped_inline: HashMap<(String, u128), CachedInlineWrap> = HashMap::new();
     let mut document: Bundle;
 
     loop {
-        // Wrap any newly discovered (or body-updated) inline documents once,
-        // routing template warnings straight to the parent sink so they aren't
-        // lost when an intermediate iteration doesn't converge.
+        // Wrap any newly discovered (or updated) inline documents once. Errors
+        // are deferred until the fixed-point loop settles, because an
+        // intermediate pass may carry preliminary inline metadata (e.g. from a
+        // pending asset or `documents()` read) that stabilizes on a later pass.
+        let mut pass_inline_errors: EcoVec<SourceDiagnostic> = EcoVec::new();
+        let mut pass_inline_warnings: EcoVec<SourceDiagnostic> = EcoVec::new();
+        let mut pass_inline_delayed: EcoVec<SourceDiagnostic> = EcoVec::new();
         {
             let empty_intro = EmptyIntrospector;
-            let mut wrap_engine = Engine {
-                library,
-                world,
-                introspector: Protected::new(empty_intro.track()),
-                traced,
-                sink: sink.track_mut(),
-                route: Route::default(),
-            };
             for doc in resolver.documents() {
                 let key = inline_wrap_key(doc);
-                if let std::collections::hash_map::Entry::Vacant(slot) = wrapped_inline.entry(key) {
-                    let wrapped =
-                        apply_template(&mut wrap_engine, template, doc, doc.body.clone())?;
-                    slot.insert(wrapped);
+                let entry = wrapped_inline.entry(key).or_insert_with(|| {
+                    let mut wrap_sink = Sink::new();
+                    let mut wrap_engine = Engine {
+                        library,
+                        world,
+                        introspector: Protected::new(empty_intro.track()),
+                        traced,
+                        sink: wrap_sink.track_mut(),
+                        route: Route::default(),
+                    };
+                    let result = apply_template(
+                        ctx,
+                        &mut wrap_engine,
+                        template,
+                        doc,
+                        doc.extra.clone(),
+                        doc.body.clone(),
+                    );
+                    let delayed = wrap_sink.delayed();
+                    let warnings = wrap_sink.warnings();
+                    CachedInlineWrap {
+                        result,
+                        warnings,
+                        delayed,
+                    }
+                });
+                if let Err(errs) = &entry.result {
+                    pass_inline_errors.extend(errs.iter().cloned());
                 }
+                pass_inline_warnings.extend(entry.warnings.iter().cloned());
+                pass_inline_delayed.extend(entry.delayed.iter().cloned());
             }
         }
 
@@ -544,6 +622,15 @@ fn compile_bundle_loop(
 
         let documents_settled = same_documents(&documents_in, &output.documents);
         if documents_settled && constraint.validate(&output as &dyn Introspector) {
+            for warning in pass_inline_warnings {
+                sink.warn(warning);
+            }
+            if !pass_inline_errors.is_empty() {
+                return Err(pass_inline_errors);
+            }
+            if !pass_inline_delayed.is_empty() {
+                return Err(pass_inline_delayed);
+            }
             sink.extend_from_sink(subsink);
             break;
         }
@@ -571,9 +658,18 @@ fn compile_bundle_loop(
             let unstable = analyze(world, introspectors, &twyla);
             let warnings = analyze(world, introspectors, &typst);
 
+            for warning in pass_inline_warnings {
+                sink.warn(warning);
+            }
             sink.extend_from_sink(subsink);
             for warning in warnings {
                 sink.warn(warning);
+            }
+            if !pass_inline_errors.is_empty() {
+                return Err(pass_inline_errors);
+            }
+            if !pass_inline_delayed.is_empty() {
+                return Err(pass_inline_delayed);
             }
             let mut unstable = unstable;
             if !documents_settled {
@@ -875,12 +971,14 @@ fn harvest_metadata(
     Ok((doc, has_extra))
 }
 
-fn inline_wrap_key(doc: &ResolvedDocument) -> (String, EcoString, u128) {
-    (
-        doc.output.clone(),
-        doc.kind.clone(),
-        typst_utils::hash128(&doc.body),
-    )
+struct CachedInlineWrap {
+    result: SourceResult<Content>,
+    warnings: EcoVec<SourceDiagnostic>,
+    delayed: EcoVec<SourceDiagnostic>,
+}
+
+fn inline_wrap_key(doc: &ResolvedDocument) -> (String, u128) {
+    (doc.output.clone(), typst_utils::hash128(doc))
 }
 
 /// The bundle content for the current loop iteration: each template-wrapped
@@ -889,16 +987,17 @@ fn inline_wrap_key(doc: &ResolvedDocument) -> (String, EcoString, u128) {
 fn build_content(
     files: &[WrappedFile],
     resolver: &Resolver,
-    wrapped_inline: &HashMap<(String, EcoString, u128), Content>,
+    wrapped_inline: &HashMap<(String, u128), CachedInlineWrap>,
 ) -> Content {
     let mut bodies = Vec::new();
     for file in files {
         bodies.push(wrap_document(&file.doc.output, file.wrapped.clone()));
     }
     for doc in resolver.documents() {
-        let wrapped = wrapped_inline
+        let entry = wrapped_inline
             .get(&inline_wrap_key(doc))
             .expect("inline document wrapped before build_content");
+        let wrapped = entry.result.as_ref().unwrap_or(&doc.body);
         bodies.push(discovered_sibling(doc, wrapped));
     }
     Content::sequence(bodies)
@@ -1292,9 +1391,12 @@ mod tests {
         std::fs::write(
             tpl.path().join("lib.typ"),
             concat!(
-                "#let root-template(body) = [\n",
+                "#let template(body, kind: none, source: none) = if kind == \"root\" [\n",
                 "  #body\n",
                 "  #context [TPL:#repr(document(output: \"/from-tpl.html\")[Hi].source())]\n",
+                "] else [\n",
+                "  ARG:#repr(source)\n",
+                "  #body\n",
                 "]\n",
             ),
         )
@@ -1314,6 +1416,14 @@ mod tests {
         assert!(
             index_html.contains("TPL:none"),
             "external template inline document leaked internal path:\n{index_html}"
+        );
+        let inline_html = match outputs.get("from-tpl.html") {
+            Some(crate::output::Output::Doc(d)) => &d.html,
+            other => panic!("expected from-tpl.html doc, got {other:?}"),
+        };
+        assert!(
+            inline_html.contains("ARG:none"),
+            "external template inline document leaked internal path via source arg:\n{inline_html}"
         );
     }
 }

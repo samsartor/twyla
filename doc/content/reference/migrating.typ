@@ -22,8 +22,8 @@ The typical porting loop:
   `--from hugo`). Twyla writes sibling `.typ` drafts for missing Markdown pages
   without clobbering existing `.typ` files. To translate a single file without
   touching disk, use `twyla md2typ <file.md>`.
-+ *Build your templates*: write reusable components and `{kind}-template`
-  wrappers in `templates/lib.typ`.
++ *Build your templates*: write reusable components and a `template(body, ..)`
+  wrapper in `templates/lib.typ`.
 + *Verify and iterate*: run
   `twyla convert --verify --base-url https://example.com` (narrowing to one
   page with `--only <slug>`). `--verify` is read-only and exits `0` once all

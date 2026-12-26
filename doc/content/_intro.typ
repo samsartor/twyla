@@ -349,8 +349,9 @@ a common set of templates:
 
 If you put a `templates/lib.typ` in your project (or pass `--template` with a
 local directory or Git repo), Twyla exposes its exports as the global `template`
-module and automatically wraps each page with the matching `KIND-template`
-function for its document kind (e.g. `"page"`, `"root"`, `"dir"`).
+module and automatically wraps each page with its exported `template(body, ..)`
+function, passing the page's document properties (such as `kind`, `title`, and
+`extra`) as named arguments.
 
 = Migrating
 

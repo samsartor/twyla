@@ -9,12 +9,12 @@ aren't hardcoded to one site.
 What each page exercises:
 
 - `templates/lib.typ` — automatic template entry point exporting
-  `root-template`, `post-template`, and shared helpers via the global
-  `template` module.
+  `template(body, ..)` (wrapping `root` and `post` pages) and shared helpers
+  via the global `template` module.
 - `content/main.typ` — home page (default kind `root`); cross-document post
   enumeration via `documents()` and `#import template: post-list`.
-- `content/hello.typ` — `kind: "post"` wrapped automatically by
-  `post-template`; headings + auto-slug ids, an intra-document anchor link
+- `content/hello.typ` — `kind: "post"` wrapped automatically by `template`;
+  headings + auto-slug ids, an intra-document anchor link
   (label → fragment-only href), lists, fenced code.
 - `content/diagram-demo.typ` — `read()` of a colocated asset spliced through
   `#template.inline-svg(...)` and the `raw-html` builtin.

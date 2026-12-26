@@ -1,6 +1,6 @@
 // Theme entry point. Automatically loaded by twyla (`templates/lib.typ`) and
-// exposed to pages as the global `template` module. Exports `root-template`,
-// `page-template`, and `reference-template` (for `kind: "reference"` pages).
+// exposed to pages as the global `template` module. Exports `template`, which
+// wraps every page (adding the shared sidebar and pager on `kind: "reference"`).
 
 #import "@preview/frame-it:2.0.0": *
 
@@ -31,8 +31,8 @@
 
 // The page shell: `<html>` + head + header + `<main>` + footer. With a
 // `sidebar`, `<main>` becomes a two-column [toc | article] grid.
-#let page-shell(body, sidebar: none) = html.elem("html", attrs: (lang: "en"), {
-  site-head
+#let page-shell(body, title: none, description: none, sidebar: none) = html.elem("html", attrs: (lang: "en"), {
+  site-head(title: title, description: description)
   html.elem("body", {
     site-header
     html.elem("main", attrs: (class: "content" + if sidebar != none { " with-sidebar" } else { "" }), {
@@ -45,16 +45,21 @@
   })
 })
 
-// Automatic templates: `root-template` wraps `content/main.typ`,
-// `page-template` wraps ordinary leaf pages, and `reference-template` wraps
-// every `kind: "reference"` page with the shared sidebar and pager.
-#let root-template(body) = page-shell(body)
-#let page-template(body) = page-shell(body)
-#let reference-template(body) = page-shell(
-  sidebar: reference-sidebar(),
-  {
-    show heading.where(level: 1): reference-page-heading
-    body
-    reference-pager()
-  },
-)
+// Automatic template: wraps every page, adding the shared sidebar, heading
+// source link, and pager on `kind: "reference"` pages.
+#let template(body, kind: none, title: none, description: none, output: none, source: none) = {
+  if kind == "reference" {
+    page-shell(
+      title: title,
+      description: description,
+      sidebar: reference-sidebar(output),
+      {
+        show heading.where(level: 1): it => reference-page-heading(it, source: source)
+        body
+        reference-pager(output)
+      },
+    )
+  } else {
+    page-shell(title: title, description: description, body)
+  }
+}

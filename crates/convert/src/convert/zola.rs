@@ -33,7 +33,7 @@ pub struct MappedPage {
     /// `content-aware-tiles/index.html`, `index.html`.
     pub route: String,
     /// The page kind (`root`/`dir`/`page`), derived from the output path —
-    /// selects the `{kind}-template` the draft shows.
+    /// passed as `kind:` to `template(body, ..)`.
     pub kind: String,
     /// `Some(route)` when zola's route differs from twyla's default output for
     /// `typ_path`; the draft must `#set document(output: route)`.

@@ -336,7 +336,8 @@ impl TwylaContext {
     }
 
     /// The default `kind` for a page, used when it doesn't set `document.kind`.
-    /// Drives automatic `{kind}-template` dispatch and harvested metadata.
+    /// Passed as the `kind:` argument to `template(body, ..)` and harvested
+    /// into metadata.
     ///
     /// Keyed on the *source* path (root- or content-relative `.typ`), because
     /// the discriminator is the filename — `main.typ` is a directory index, a
@@ -489,14 +490,18 @@ fn scan_tree(
 /// backs both `TwylaContext::document_url` and `document.url()`'s on-chain
 /// computation (which has `base_url` but no `TwylaContext`).
 pub fn build_document_url(base_url: Option<&str>, output: &str) -> String {
-    let path = output.strip_suffix("index.html").unwrap_or(output);
+    let trimmed = output.trim_start_matches('/');
+    let path = if trimmed == "index.html" {
+        ""
+    } else if let Some(prefix) = trimmed.strip_suffix("/index.html") {
+        // Keep trailing slash for directory URLs (`blog/index.html` -> `blog/`).
+        &trimmed[..prefix.len() + 1]
+    } else {
+        trimmed
+    };
     match base_url {
-        Some(base) => format!(
-            "{}/{}",
-            base.trim_end_matches('/'),
-            path.trim_start_matches('/')
-        ),
-        None => format!("/{}", path.trim_start_matches('/')),
+        Some(base) => format!("{}/{}", base.trim_end_matches('/'), path),
+        None => format!("/{path}"),
     }
 }
 
@@ -689,5 +694,26 @@ mod tests {
         let mut ctx = TwylaContext::stub("/tmp");
         ctx.base_url = Some("https://example.com".to_string());
         assert_eq!(ctx.require_base_url().unwrap(), "https://example.com");
+    }
+
+    #[test]
+    fn build_document_url_only_strips_full_index_html_component() {
+        assert_eq!(build_document_url(None, "index.html"), "/");
+        assert_eq!(build_document_url(None, "/index.html"), "/");
+        assert_eq!(build_document_url(None, "blog/index.html"), "/blog/");
+        assert_eq!(build_document_url(None, "/blog/index.html"), "/blog/");
+        assert_eq!(build_document_url(None, "reindex.html"), "/reindex.html");
+        assert_eq!(
+            build_document_url(None, "blog/reindex.html"),
+            "/blog/reindex.html"
+        );
+        assert_eq!(
+            build_document_url(Some("https://example.com/"), "reindex.html"),
+            "https://example.com/reindex.html"
+        );
+        assert_eq!(
+            build_document_url(Some("https://example.com"), "blog/index.html"),
+            "https://example.com/blog/"
+        );
     }
 }
