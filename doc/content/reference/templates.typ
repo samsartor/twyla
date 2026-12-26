@@ -60,6 +60,7 @@ metadata, or install conditional `#show`/`#set` rules without `#context`:
   [`extra`], [`any`], [Author-defined data from `document(extra: ..)`, defaulting to `(:)` when omitted (matching `document.extra`).],
   [`redirect`], [`str` or `none`], [Normalized redirect target, or `none`.],
   [`redirect-status`], [`int`], [Configured HTTP redirect status (`301`, `302`, `307`, or `308`).],
+  [`feed`], [`"atom"`, `"rss"`, or `none`], [Non-`none` when rendering an entry body for #link(<asset-feed>)[`asset.feed`]; `none` on ordinary HTML pages.],
 )
 
 You only need to declare the named parameters you use (for example
@@ -68,6 +69,12 @@ You only need to declare the named parameters you use (for example
 declares so existing templates stay forwards-compatible as new arguments are
 added. Add a sink (`..args`) when you want to capture or forward all named
 arguments.
+
+When a site uses #link(<asset-feed>)[`asset.feed`], Twyla invokes `template`
+with `feed: "atom"` or `feed: "rss"` for each entry body. Branch on
+`feed != none` to keep navigation chrome out of feed readers: return `body`
+directly (or with feed-safe `#show` rules) for full-content feeds, or return
+`none` to omit `<content>` for summary-only feeds.
 
 If `lib.typ` does not export `template` (or if no `templates/lib.typ` or
 `--template` is present), pages render unwrapped; if `template` is exported as
@@ -83,12 +90,14 @@ them (`#template.note[...]`). Avoid `#import template: *`, because `lib.typ`'s
   ```typ
   #let note(body) = html.aside(class: "note", body)
 
-  #let template(body, title: none, kind: none) = {
+  #let template(body, title: none, kind: none, feed: none) = {
+    if feed != none { return body }
     if kind == "raw" { return body }
     html.html(lang: "en", {
       html.head({
         html.meta(charset: "utf-8")
         html.title(if title != none { title } else { "My Site" })
+        asset.feed(title: "My Site")
         context html.link(rel: "stylesheet", href: asset.sass("/sass/main.sass").url())
       })
       html.body(body)

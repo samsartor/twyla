@@ -5464,6 +5464,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "twyla-asset-feed"
+version = "0.1.0"
+dependencies = [
+ "ecow",
+ "quick-xml 0.39.4",
+ "serde",
+ "serde_json",
+ "twyla-core",
+ "typst-library",
+ "typst-syntax",
+ "typst-utils",
+]
+
+[[package]]
 name = "twyla-asset-image"
 version = "0.1.0"
 dependencies = [
@@ -5622,6 +5636,7 @@ dependencies = [
  "slug",
  "tempfile",
  "tokio",
+ "twyla-asset-feed",
  "twyla-asset-image",
  "twyla-asset-js",
  "twyla-asset-sass",

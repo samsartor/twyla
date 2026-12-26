@@ -12,32 +12,38 @@ use indicatif::MultiProgress;
 use typst::World;
 use typst::diag::{HintedString, Severity, SourceDiagnostic, SourceResult, StrResult, Warned};
 use typst::foundations::{
-    Arg, Args, BundlePath, ClosureParamInfo, Content, Context, Dynamic, IntoValue, Label, Module,
-    NativeElement, Output, ParamInfo, Selector, SequenceElem, Smart, Str, StyleChain, StyledElem,
-    Styles, Target, TargetElem, Value,
+    Arg, Args, BundlePath, ClosureParamInfo, Content, Context, Datetime, Dict, Dynamic, IntoValue,
+    Label, Module, NativeElement, Output, ParamInfo, Selector, SequenceElem, Smart, Str,
+    StyleChain, StyledElem, Styles, Target, TargetElem, Value,
 };
 use typst::syntax::{FileId, Span, Spanned, VirtualPath};
 use typst_bundle::Bundle;
+use typst_html::{HtmlElement, HtmlNode, HtmlOptions, tag};
 use typst_library::engine::{Engine, Route, Sink, Traced};
 use typst_library::introspection::{
     DocumentPosition, EmptyIntrospector, Introspection, Introspector, Location, Locator, MAX_ITERS,
     analyze,
 };
-use typst_library::model::{DocumentElem, DocumentInfo, Numbering};
+use typst_library::model::{DocumentElem, DocumentInfo, LateLinkResolver, Numbering};
 use typst_library::routines::{Arenas, RealizationKind};
 use typst_utils::Protected;
 
 use twyla_core::project::{TwylaContext, present_output};
 
-use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
+use crate::asset::{
+    AssetReq, AssetReqIntrospect, AssetSpec, Companion, FeedFormat, FeedSpec, OutputReq,
+    ResolvedAsset, hash_spec,
+};
 use crate::document::{
     DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentBodyAtIntrospect,
     DocumentBodyIntrospect, DocumentOutput, DocumentsArrayIntrospect, ResolvedDocument,
     ResolvedDocumentIntrospect, TwylaDocument, derive_output, document_body_key,
 };
+use crate::lint::{FeedEntryLintInfo, FeedLintInfo};
 use crate::progress;
 use crate::redirect::{Redirect, RedirectStatus};
 use crate::resolver::Resolver;
+use crate::rules::TwylaFeedMode;
 
 /// The product of one bundle compile, consumed by [`crate::render`] to assemble
 /// the output map. `pages` is every page's twyla `document` metadata — a
@@ -53,6 +59,8 @@ pub struct CompiledBundle {
     /// Companions to emit on their own: see
     /// [`Resolver::read_only_file_companions`].
     pub companions: Vec<Companion>,
+    /// Feeds built during the converged pass, for post-compile feed lints.
+    pub feeds: Vec<FeedLintInfo>,
 }
 
 /// Compile `pages` into a [`Bundle`] *and* harvest each page's twyla
@@ -90,7 +98,24 @@ pub fn compile_bundle(
 /// A harvested file page together with its template-wrapped body.
 struct WrappedFile {
     doc: ResolvedDocument,
+    has_extra: bool,
     wrapped: Content,
+}
+
+fn initial_file_styles(ctx: &TwylaContext, id: FileId) -> Styles {
+    let mut initial = Styles::new();
+    initial.set(TwylaDocument::title, None);
+    initial.set(TwylaDocument::date, None);
+    initial.set(TwylaDocument::description, None);
+    initial.set(
+        TwylaDocument::kind,
+        Smart::Custom(ctx.default_kind(id.vpath().get_with_slash()).into()),
+    );
+    initial.set(TwylaDocument::extra, Value::Dict(Default::default()));
+    initial.set(TwylaDocument::draft, false);
+    initial.set(TwylaDocument::redirect, None);
+    initial.set(TwylaDocument::redirect_status, RedirectStatus(302));
+    initial
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -132,18 +157,7 @@ fn compile_bundle_impl(
         let (doc, has_extra) = harvest_metadata(ctx, engine, *id, body)?;
         // The wrapper sees final metadata. The original body starts with
         // filename defaults, then its own set rules take effect in order.
-        let mut initial = Styles::new();
-        initial.set(TwylaDocument::title, None);
-        initial.set(TwylaDocument::date, None);
-        initial.set(TwylaDocument::description, None);
-        initial.set(
-            TwylaDocument::kind,
-            Smart::Custom(ctx.default_kind(id.vpath().get_with_slash()).into()),
-        );
-        initial.set(TwylaDocument::extra, Value::Dict(Default::default()));
-        initial.set(TwylaDocument::draft, false);
-        initial.set(TwylaDocument::redirect, None);
-        initial.set(TwylaDocument::redirect_status, RedirectStatus(302));
+        let initial = initial_file_styles(ctx, *id);
         // Omitted extra stays None in `documents()`, while both the Typst
         // `document.extra` field and the `extra:` template argument default to
         // an empty dictionary. Explicit `extra: none` survives.
@@ -167,6 +181,7 @@ fn compile_bundle_impl(
         }
         Ok(WrappedFile {
             doc,
+            has_extra,
             wrapped: wrapped.styled_with_map(styles),
         })
     });
@@ -178,7 +193,7 @@ fn compile_bundle_impl(
 
     // One fixed point: typst introspection, asset resolution, and document
     // discovery all converge together (see [`compile_bundle_loop`]).
-    let bundle = compile_bundle_loop(
+    let (bundle, feeds) = compile_bundle_loop(
         ctx, world, template, traced, sink, &files, resolver, progress,
     )?;
 
@@ -194,6 +209,7 @@ fn compile_bundle_impl(
         pages,
         assets,
         companions,
+        feeds,
     })
 }
 
@@ -283,10 +299,188 @@ fn apply_template(
     push_named("extra", extra);
     push_named("redirect", doc.redirect.clone().into_value());
     push_named("redirect-status", doc.redirect_status.into_value());
+    push_named("feed", Value::None);
 
     let value = func.call(engine, Context::none().track(), args)?;
     value
         .cast::<Content>()
+        .map_err(|err| hinted_error(call_span, err))
+}
+
+/// Apply `template(body, .., feed: "atom" | "rss")` for a feed entry.
+///
+/// Mirrors [`apply_template`], except:
+/// - Passes `feed: format.as_str()` (`"atom"` or `"rss"`).
+/// - Returning `none` opts the entry out of full-content rendering (returns
+///   `Ok(None)` so `<content>` / `<content:encoded>` is omitted).
+#[allow(clippy::too_many_arguments)]
+fn apply_template_for_feed(
+    ctx: &TwylaContext,
+    engine: &mut Engine,
+    template: &Module,
+    entry: &Dict,
+    matched: Option<(&ResolvedDocument, bool)>,
+    body: Content,
+    format: FeedFormat,
+    feed_span: Span,
+) -> SourceResult<Option<Content>> {
+    let Some(binding) = template.scope().get("template") else {
+        return Ok(Some(body));
+    };
+    let span = binding.span();
+    let func = match binding.read() {
+        Value::Func(func) => func.clone(),
+        other => {
+            return Err(eco_vec![
+                SourceDiagnostic::error(
+                    span,
+                    eco_format!(
+                        "expected `template` in template to be a function, found {}",
+                        other.ty()
+                    ),
+                )
+                .with_hint(eco_format!(
+                    "while rendering a `{}` feed entry",
+                    format.as_str()
+                ))
+            ]);
+        }
+    };
+    let call_span = if !span.is_detached() { span } else { feed_span };
+    let has_sink = func.params().any(|p| {
+        matches!(
+            p,
+            ParamInfo::Closure(info) if matches!(info.v, ClosureParamInfo::Sink { .. })
+        )
+    });
+    let accepted: HashSet<EcoString> = if has_sink {
+        HashSet::new()
+    } else {
+        func.params()
+            .filter_map(|p| match p {
+                ParamInfo::Closure(info) => match &info.v {
+                    ClosureParamInfo::Named { name, .. } => Some(name.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+
+    let entry_or = |key: &str, fallback: Value| -> Value {
+        match entry.get(key) {
+            Ok(v) => v.clone(),
+            Err(_) => fallback,
+        }
+    };
+
+    let extra = match entry.get("extra") {
+        Ok(Value::None) if matches!(matched, Some((_, false))) => Value::Dict(Dict::new()),
+        Ok(v) => v.clone(),
+        Err(_) => match matched {
+            Some((doc, true)) => doc.extra.clone(),
+            _ => Value::Dict(Dict::new()),
+        },
+    };
+
+    let mut args = Args::new(call_span, [body]);
+    let mut push_named = |name: &'static str, value: Value| {
+        if has_sink || accepted.contains(name) {
+            args.items.push(Arg {
+                span: call_span,
+                name: Some(Str::from(name)),
+                value: Spanned::new(value, call_span),
+            });
+        }
+    };
+    push_named(
+        "url",
+        entry_or(
+            "url",
+            matched
+                .map(|(d, _)| ctx.document_url(&d.output))
+                .unwrap_or_default()
+                .into_value(),
+        ),
+    );
+    push_named(
+        "output",
+        entry_or(
+            "output",
+            matched
+                .map(|(d, _)| present_output(&d.output))
+                .unwrap_or_default()
+                .into_value(),
+        ),
+    );
+    push_named(
+        "source",
+        entry_or(
+            "source",
+            matched.and_then(|(d, _)| d.source_path()).into_value(),
+        ),
+    );
+    push_named(
+        "title",
+        entry_or(
+            "title",
+            matched.and_then(|(d, _)| d.title.clone()).into_value(),
+        ),
+    );
+    push_named(
+        "date",
+        entry_or("date", matched.and_then(|(d, _)| d.date).into_value()),
+    );
+    push_named(
+        "description",
+        entry_or(
+            "description",
+            matched
+                .and_then(|(d, _)| d.description.clone())
+                .into_value(),
+        ),
+    );
+    push_named(
+        "kind",
+        entry_or(
+            "kind",
+            matched
+                .map(|(d, _)| d.kind.clone())
+                .unwrap_or_else(|| EcoString::from("page"))
+                .into_value(),
+        ),
+    );
+    push_named(
+        "draft",
+        entry_or("draft", matched.is_some_and(|(d, _)| d.draft).into_value()),
+    );
+    push_named("extra", extra);
+    push_named(
+        "redirect",
+        entry_or(
+            "redirect",
+            matched.and_then(|(d, _)| d.redirect.clone()).into_value(),
+        ),
+    );
+    push_named(
+        "redirect-status",
+        entry_or(
+            "redirect-status",
+            matched
+                .map(|(d, _)| d.redirect_status)
+                .unwrap_or(RedirectStatus(302))
+                .into_value(),
+        ),
+    );
+    push_named("feed", Str::from(format.as_str()).into_value());
+
+    let value = func.call(engine, Context::none().track(), args)?;
+    if value == Value::None {
+        return Ok(None);
+    }
+    value
+        .cast::<Content>()
+        .map(Some)
         .map_err(|err| hinted_error(call_span, err))
 }
 
@@ -472,7 +666,7 @@ fn compile_bundle_loop(
     files: &[WrappedFile],
     resolver: &mut Resolver,
     progress: &MultiProgress,
-) -> SourceResult<Bundle> {
+) -> SourceResult<(Bundle, Vec<FeedLintInfo>)> {
     let library = world.library();
     let base = StyleChain::new(&library.styles);
     let combined: Styles = [TargetElem::target.set(Bundle::target()).wrap()]
@@ -517,6 +711,7 @@ fn compile_bundle_loop(
     // used for convergence comparisons.
     let mut wrapped_inline: HashMap<(String, u128), CachedInlineWrap> = HashMap::new();
     let mut document: Bundle;
+    let converged_feeds: Vec<FeedLintInfo>;
 
     loop {
         // Wrap any newly discovered (or updated) inline documents once. Errors
@@ -592,9 +787,11 @@ fn compile_bundle_loop(
             drop(bar);
         }
 
-        // Resolve every asset and collect every document this realization
-        // requested (recorded as introspections), growing the resolver's stores.
-        let discovered = discover_requests(
+        // Resolve every non-feed asset and collect every document this
+        // realization requested (recorded as introspections), growing the
+        // resolver's stores. Feed requests are collected separately so they can
+        // see the post-discovery assets and documents.
+        let (feed_reqs, discovered) = discover_requests(
             resolver,
             world,
             subsink.introspections(),
@@ -633,13 +830,96 @@ fn compile_bundle_loop(
             resolve_outputs(resolver, &mut engine)?;
         }
 
-        // This iteration's output introspector: the fresh bundle introspector
-        // wrapped with the *post-discovery* asset/document snapshot.
         let documents = resolver.documents_snapshot();
-        let inline_bodies = documents
+        let documents_settled = same_documents(&documents_in, &documents);
+        let inline_bodies: HashMap<u128, Content> = documents
             .iter()
             .map(|doc| (document_body_key(&doc.output), doc.body.clone()))
             .collect();
+
+        // Build requested `asset.feed` assets against the post-discovery bundle
+        // introspector (which already has every non-feed asset's resolved URL
+        // and all discovered inline documents).
+        let (pass_feeds, feeds_settled) = if feed_reqs.is_empty() {
+            resolver.retain_live_feeds(&HashSet::new());
+            (Vec::new(), true)
+        } else {
+            let pre_feed = Arc::new(TwylaIntrospector {
+                inner: document.introspector.clone(),
+                assets: resolver.assets_snapshot(),
+                documents: documents.clone(),
+                file_docs: file_docs.clone(),
+                file_bodies: file_bodies.clone(),
+                inline_bodies: inline_bodies.clone(),
+                ctx: ctx.clone(),
+            });
+            let (mut feeds, extra_asset_reqs) = build_feeds(
+                ctx,
+                world,
+                template,
+                traced,
+                files,
+                resolver,
+                &pre_feed,
+                &feed_reqs,
+                documents_settled,
+            )?;
+
+            // Resolve any newly discovered feed-only assets (e.g. images only
+            // rendered when `feed != none`).
+            let had_unsettled_feed_assets = extra_asset_reqs
+                .iter()
+                .any(|req| !pre_feed.assets.contains_key(&req.spec));
+            let extra_res = resolver.resolve_extra_assets(world, &extra_asset_reqs);
+            for warning in resolver.take_warnings() {
+                sink.warn(warning);
+            }
+            extra_res?;
+
+            // Resolve each feed request (records usage/outputs and surfaces
+            // warnings or errors filed by `build_feeds`).
+            let mut feed_errors = EcoVec::new();
+            for req in &feed_reqs {
+                if let Err(errs) = resolver.resolve_asset(world, req) {
+                    feed_errors.extend(errs);
+                }
+            }
+            for warning in resolver.take_warnings() {
+                sink.warn(warning);
+            }
+            if !feed_errors.is_empty() {
+                return Err(feed_errors);
+            }
+
+            // Resolve concrete output paths/URLs for the newly built feeds and
+            // any feed-only assets.
+            {
+                let mut engine = Engine {
+                    library,
+                    world,
+                    introspector: Protected::new(
+                        (input as &dyn Introspector).track_with(&constraint),
+                    ),
+                    traced,
+                    sink: subsink.track_mut(),
+                    route: Route::default(),
+                };
+                resolve_outputs(resolver, &mut engine)?;
+            }
+
+            // Update each feed's lint info with its final resolved output path.
+            for (spec, info) in &mut feeds {
+                if let Some(resolved) = resolver.resolved_asset_by_spec(spec) {
+                    info.output_path = resolved.output_path.clone();
+                }
+            }
+            let lint_infos = feeds.into_iter().map(|(_, info)| info).collect();
+            (lint_infos, !had_unsettled_feed_assets)
+        };
+
+        // This iteration's output introspector: the fresh bundle introspector
+        // wrapped with the *post-discovery* (including feeds) asset/document
+        // snapshot.
         let output = TwylaIntrospector {
             inner: document.introspector.clone(),
             assets: resolver.assets_snapshot(),
@@ -650,8 +930,7 @@ fn compile_bundle_loop(
             ctx: ctx.clone(),
         };
 
-        let documents_settled = same_documents(&documents_in, &output.documents);
-        if documents_settled && constraint.validate(&output as &dyn Introspector) {
+        if documents_settled && feeds_settled && constraint.validate(&output as &dyn Introspector) {
             for warning in pass_inline_warnings {
                 sink.warn(warning);
             }
@@ -662,6 +941,7 @@ fn compile_bundle_loop(
                 return Err(pass_inline_delayed);
             }
             sink.extend_from_sink(subsink);
+            converged_feeds = pass_feeds;
             break;
         }
 
@@ -722,6 +1002,7 @@ fn compile_bundle_loop(
                     })
                     .collect());
             }
+            converged_feeds = pass_feeds;
             break;
         }
 
@@ -734,7 +1015,7 @@ fn compile_bundle_loop(
         return Err(delayed);
     }
 
-    Ok(document)
+    Ok((document, converged_feeds))
 }
 
 /// Whether two document sets are equal, body for body.
@@ -781,26 +1062,40 @@ fn discover_requests(
     introspections: &[Introspection],
     progress: &MultiProgress,
     pass: usize,
-) -> SourceResult<()> {
-    let asset_reqs: Vec<_> = introspections
-        .iter()
-        .filter_map(|i| i.downcast::<AssetReqIntrospect>())
-        .map(|req| &req.0)
-        .collect();
+) -> (Vec<AssetReq>, SourceResult<()>) {
+    let mut feed_reqs = Vec::new();
+    let mut non_feed_reqs = Vec::new();
+    for i in introspections {
+        if let Some(req) = i.downcast::<AssetReqIntrospect>() {
+            if matches!(req.0.spec, AssetSpec::Feed(_)) {
+                feed_reqs.push(req.0.clone());
+            } else {
+                non_feed_reqs.push(&req.0);
+            }
+        }
+    }
     // Ends (clears) when this function returns.
-    let bar = progress::phase(progress, format!("assets {pass}"), Some(asset_reqs.len()));
+    let bar = progress::phase(
+        progress,
+        format!("assets {pass}"),
+        Some(non_feed_reqs.len()),
+    );
     let _scope = typst_timing::TimingScope::new("resolve assets");
     // Reset pass-local document/usage tracking, then prebuild grouped and
     // parallel assets before resolving each request below.
-    resolver.prepare_pass(world, asset_reqs);
+    resolver.prepare_pass(world, non_feed_reqs);
     // Every failing request is reported, not just the first: a failed
     // `asset.js` group fails each of its members, at each one's call site.
     let mut errors = EcoVec::new();
     for introspection in introspections {
         let result = if let Some(req) = introspection.downcast::<AssetReqIntrospect>() {
-            let resolved = resolver.resolve_asset(world, &req.0);
-            bar.inc(1);
-            resolved
+            if matches!(req.0.spec, AssetSpec::Feed(_)) {
+                Ok(())
+            } else {
+                let resolved = resolver.resolve_asset(world, &req.0);
+                bar.inc(1);
+                resolved
+            }
         } else if let Some(req) = introspection.downcast::<ResolvedDocumentIntrospect>() {
             resolver.collect_document(&req.0)
         } else {
@@ -810,11 +1105,603 @@ fn discover_requests(
             errors.extend(errs);
         }
     }
-    if errors.is_empty() {
+    let res = if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
+    };
+    (feed_reqs, res)
+}
+
+/// Introspector used while rendering a single feed entry to HTML outside
+/// `Bundle::create`.
+///
+/// Local queries (footnotes, counters, equations, local anchors) stay scoped to
+/// this entry's own `HtmlDocument` so there are zero duplicate-label collisions
+/// across pages, while cross-page `<label>` lookups, resolved assets, and
+/// `documents()` / `document.body()` delegate to the live site-wide
+/// [`TwylaIntrospector`].
+struct FeedEntryIntrospector {
+    local: Arc<dyn Introspector>,
+    bundle: Arc<TwylaIntrospector>,
+    entry_path: Option<VirtualPath>,
+}
+
+impl Introspector for FeedEntryIntrospector {
+    fn query(&self, selector: &Selector) -> EcoVec<Content> {
+        self.local.query(selector)
     }
+
+    fn query_first(&self, selector: &Selector) -> Option<Content> {
+        self.local.query_first(selector)
+    }
+
+    fn query_unique(&self, selector: &Selector) -> StrResult<Content> {
+        self.local.query_unique(selector)
+    }
+
+    fn query_label(&self, label: Label) -> StrResult<&Content> {
+        self.local
+            .query_label(label)
+            .or_else(|_| self.bundle.query_label(label))
+    }
+
+    fn query_labelled(&self) -> EcoVec<Content> {
+        self.local.query_labelled()
+    }
+
+    fn query_count_before(&self, selector: &Selector, end: Location) -> usize {
+        self.local.query_count_before(selector, end)
+    }
+
+    fn label_count(&self, label: Label) -> usize {
+        let local = self.local.label_count(label);
+        if local > 0 {
+            local
+        } else {
+            self.bundle.label_count(label)
+        }
+    }
+
+    fn locator(&self, key: u128, base: Location) -> Option<Location> {
+        self.local.locator(key, base)
+    }
+
+    fn pages(&self, location: Location) -> Option<NonZeroUsize> {
+        self.local.pages(location)
+    }
+
+    fn page(&self, location: Location) -> Option<NonZeroUsize> {
+        self.local.page(location)
+    }
+
+    fn position(&self, location: Location) -> Option<DocumentPosition> {
+        self.local.position(location)
+    }
+
+    fn page_numbering(&self, location: Location) -> Option<&Numbering> {
+        self.local.page_numbering(location)
+    }
+
+    fn page_supplement(&self, location: Location) -> Option<&Content> {
+        self.local.page_supplement(location)
+    }
+
+    fn anchor(&self, location: Location) -> Option<&EcoString> {
+        self.local
+            .anchor(location)
+            .or_else(|| self.bundle.anchor(location))
+    }
+
+    fn document(&self, location: Location) -> Option<Location> {
+        self.local.document(location)
+    }
+
+    fn path(&self, location: Location) -> Option<&VirtualPath> {
+        self.bundle.path(location).or(self.entry_path.as_ref())
+    }
+
+    fn value(&self, key: u128) -> Option<Value> {
+        self.bundle.value(key)
+    }
+}
+
+fn date_sort_key(dt: Datetime) -> (i32, u8, u8, u8, u8, u8) {
+    (
+        dt.year().unwrap_or(0),
+        dt.month().unwrap_or(0),
+        dt.day().unwrap_or(0),
+        dt.hour().unwrap_or(0),
+        dt.minute().unwrap_or(0),
+        dt.second().unwrap_or(0),
+    )
+}
+
+enum RawEntryBody {
+    Omit,
+    PreRenderedHtml(String),
+    Typst { body: Content, from_file: bool },
+}
+
+/// Build every unique `AssetSpec::Feed` requested in the current pass, filing
+/// each result into `resolver`, and returning per-feed lint info plus any
+/// additional non-feed asset requests discovered while rendering feed entry
+/// HTML.
+type FeedBuildOutput = (Vec<(AssetSpec, FeedLintInfo)>, Vec<AssetReq>);
+
+#[allow(clippy::too_many_arguments, clippy::mutable_key_type)]
+fn build_feeds(
+    ctx: &TwylaContext,
+    world: Tracked<dyn World + '_>,
+    template: &Module,
+    traced: Tracked<Traced>,
+    files: &[WrappedFile],
+    resolver: &mut Resolver,
+    bundle_introspector: &Arc<TwylaIntrospector>,
+    feed_reqs: &[AssetReq],
+    documents_settled: bool,
+) -> SourceResult<FeedBuildOutput> {
+    let _scope = typst_timing::TimingScope::new("build feeds");
+
+    // Deduplicate specs while keeping first span and aggregating output policies.
+    let mut unique: Vec<(AssetSpec, FeedSpec, Span, Vec<OutputReq>)> = Vec::new();
+    let mut live_specs: HashSet<AssetSpec> = HashSet::new();
+    for req in feed_reqs {
+        let AssetSpec::Feed(feed_spec) = &req.spec else {
+            continue;
+        };
+        if let Some(existing) = unique.iter_mut().find(|(s, ..)| s == &req.spec) {
+            for out in &req.outputs {
+                if !existing.3.contains(out) {
+                    existing.3.push(out.clone());
+                }
+            }
+        } else {
+            live_specs.insert(req.spec.clone());
+            unique.push((
+                req.spec.clone(),
+                feed_spec.clone(),
+                req.span,
+                req.outputs.clone(),
+            ));
+        }
+    }
+    resolver.retain_live_feeds(&live_specs);
+
+    // Lookup table of site documents by normalized output path.
+    let mut doc_lookup: HashMap<&str, (&ResolvedDocument, bool)> = HashMap::new();
+    for file in files {
+        doc_lookup.insert(file.doc.output.as_str(), (&file.doc, file.has_extra));
+    }
+    for doc in bundle_introspector.documents.iter() {
+        doc_lookup.insert(doc.output.as_str(), (doc, true));
+    }
+
+    let mut all_extra_assets: Vec<AssetReq> = Vec::new();
+    let mut lint_infos: Vec<(AssetSpec, FeedLintInfo)> = Vec::new();
+
+    for (asset_spec, feed_spec, feed_span, req_outputs) in unique {
+        let mut feed_warnings: Vec<SourceDiagnostic> = Vec::new();
+        let build_outcome = build_single_feed(
+            ctx,
+            world,
+            template,
+            traced,
+            files,
+            bundle_introspector,
+            &doc_lookup,
+            &feed_spec,
+            feed_span,
+            &req_outputs,
+            documents_settled,
+            &mut feed_warnings,
+            &mut all_extra_assets,
+        );
+
+        match build_outcome {
+            Ok((built, lint_info)) => {
+                resolver.file_feed_result(asset_spec.clone(), feed_span, Ok(built), feed_warnings);
+                lint_infos.push((asset_spec, lint_info));
+            }
+            Err(errs) => {
+                resolver.file_feed_result(asset_spec, feed_span, Err(errs), feed_warnings);
+            }
+        }
+    }
+
+    Ok((lint_infos, all_extra_assets))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_single_feed(
+    ctx: &TwylaContext,
+    world: Tracked<dyn World + '_>,
+    template: &Module,
+    traced: Tracked<Traced>,
+    files: &[WrappedFile],
+    bundle_introspector: &Arc<TwylaIntrospector>,
+    doc_lookup: &HashMap<&str, (&ResolvedDocument, bool)>,
+    spec: &FeedSpec,
+    feed_span: Span,
+    req_outputs: &[OutputReq],
+    documents_settled: bool,
+    warnings_out: &mut Vec<SourceDiagnostic>,
+    extra_assets_out: &mut Vec<AssetReq>,
+) -> SourceResult<(twyla_core::asset::Built, FeedLintInfo)> {
+    let library = world.library();
+    let format = spec.meta.format;
+
+    // 1. Resolve entry dicts.
+    let entry_dicts: Vec<Dict> = match &spec.entries {
+        Smart::Auto => {
+            let mut docs: Vec<&ResolvedDocument> = files
+                .iter()
+                .map(|f| &f.doc)
+                .chain(bundle_introspector.documents.iter().map(|d| d.as_ref()))
+                .filter(|doc| !doc.draft && doc.date.is_some())
+                .collect();
+            docs.sort_by(|a, b| {
+                let ka = date_sort_key(a.date.expect("filtered to Some"));
+                let kb = date_sort_key(b.date.expect("filtered to Some"));
+                kb.cmp(&ka).then_with(|| a.output.cmp(&b.output))
+            });
+            docs.into_iter().map(|doc| doc.to_dict(ctx)).collect()
+        }
+        Smart::Custom(arr) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr.iter() {
+                match item {
+                    Value::Dict(dict) => out.push(dict.clone()),
+                    other => {
+                        return Err(eco_vec![SourceDiagnostic::error(
+                            feed_span,
+                            eco_format!(
+                                "expected each feed entry to be a dictionary, found {}",
+                                other.ty()
+                            ),
+                        )]);
+                    }
+                }
+            }
+            out
+        }
+    };
+
+    // 2. Resolve feed-level URLs on a cloned FeedMeta.
+    let mut resolved_meta = spec.meta.clone();
+    if resolved_meta.url.is_none() {
+        resolved_meta.url = Some(ctx.document_url("index.html").into());
+    }
+    resolved_meta.self_url = match &spec.self_url {
+        Smart::Custom(explicit) => explicit.clone(),
+        Smart::Auto => {
+            if let Some(raw) = &spec.fixed_output {
+                let path = ctx
+                    .resolve_asset_output(raw.as_str())
+                    .map_err(|err| eco_vec![SourceDiagnostic::error(feed_span, err)])?;
+                Some(ctx.asset_url(&path).into())
+            } else if req_outputs
+                .iter()
+                .any(|o| matches!(o, OutputReq::Derive(_)))
+            {
+                // Avoid a circular dependency when the output path depends on the feed's hash.
+                None
+            } else {
+                Some(ctx.asset_url(format.default_output()).into())
+            }
+        }
+    };
+
+    // Base styles for feed entry HTML compilation.
+    let base_chain = StyleChain::new(&library.styles);
+    let feed_styles: Styles = [
+        TargetElem::target.set(Target::Html).wrap(),
+        TwylaFeedMode::active.set(true).wrap(),
+    ]
+    .into_iter()
+    .collect();
+    let html_styles = base_chain.chain(&feed_styles);
+
+    // 3. Render entry bodies to HTML fragments.
+    let mut rendered_bodies: Vec<Option<String>> = Vec::with_capacity(entry_dicts.len());
+    let mut entry_lints: Vec<FeedEntryLintInfo> = Vec::with_capacity(entry_dicts.len());
+
+    for (idx, entry) in entry_dicts.iter().enumerate() {
+        let matched = entry.get("output").ok().and_then(|v| match v {
+            Value::Str(s) => doc_lookup.get(s.trim_start_matches('/')).copied(),
+            _ => None,
+        });
+
+        let raw_body = resolve_raw_entry_body(entry, matched, feed_span)?;
+
+        let (html, wrapper_span) = match raw_body {
+            RawEntryBody::Omit => (None, None),
+            RawEntryBody::PreRenderedHtml(html) => (Some(html), None),
+            RawEntryBody::Typst { body, from_file } => {
+                let prepared_body = match (from_file, matched) {
+                    (true, Some((doc, _))) => match doc.source {
+                        Some(id) => body.styled_with_map(initial_file_styles(ctx, id)),
+                        None => body,
+                    },
+                    _ => body,
+                };
+
+                let mut tpl_sink = Sink::new();
+                let wrapped = {
+                    let empty_intro = EmptyIntrospector;
+                    let mut tpl_engine = Engine {
+                        library,
+                        world,
+                        introspector: Protected::new(empty_intro.track()),
+                        traced,
+                        sink: tpl_sink.track_mut(),
+                        route: Route::default(),
+                    };
+                    apply_template_for_feed(
+                        ctx,
+                        &mut tpl_engine,
+                        template,
+                        entry,
+                        matched,
+                        prepared_body,
+                        format,
+                        feed_span,
+                    )?
+                };
+                let tpl_delayed = tpl_sink.delayed();
+                warnings_out.extend(tpl_sink.warnings());
+                if !tpl_delayed.is_empty() && documents_settled {
+                    return Err(tpl_delayed);
+                }
+
+                match wrapped {
+                    None => (None, None),
+                    Some(wrapped_content) => {
+                        let styled_wrapped = match matched {
+                            Some((doc, has_extra)) => {
+                                let mut styles = metadata_styles(doc);
+                                if !has_extra {
+                                    styles.set(TwylaDocument::extra, Value::Dict(Dict::new()));
+                                }
+                                wrapped_content.styled_with_map(styles)
+                            }
+                            None => wrapped_content,
+                        };
+                        let entry_path =
+                            matched.and_then(|(doc, _)| VirtualPath::new(&doc.output).ok());
+
+                        let (entry_html, wrapper_span) = render_feed_entry_html(
+                            world,
+                            traced,
+                            bundle_introspector,
+                            entry_path,
+                            &styled_wrapped,
+                            html_styles,
+                            documents_settled,
+                            warnings_out,
+                            extra_assets_out,
+                        )?;
+                        (Some(entry_html), wrapper_span)
+                    }
+                }
+            }
+        };
+
+        let title_or_id = entry_label(entry, idx);
+        let entry_url = entry.get("url").ok().and_then(|v| match v {
+            Value::Str(s) => Some(s.to_string()),
+            _ => None,
+        });
+        entry_lints.push(FeedEntryLintInfo {
+            title_or_id,
+            entry_url,
+            html: html.clone(),
+            wrapper_span,
+        });
+        rendered_bodies.push(html);
+    }
+
+    let built = twyla_asset_feed::build(&resolved_meta, &entry_dicts, &rendered_bodies, feed_span)?;
+    let output_path = spec
+        .fixed_output
+        .as_deref()
+        .and_then(|raw| ctx.resolve_asset_output(raw).ok())
+        .unwrap_or_else(|| format.default_output().to_owned());
+
+    let missing_atom_author = format == FeedFormat::Atom
+        && !value_has_author(&resolved_meta.author)
+        && (entry_dicts.is_empty()
+            || entry_dicts.iter().any(|entry| !entry_has_author(entry)));
+
+    let lint_info = FeedLintInfo {
+        feed_span,
+        output_path,
+        format,
+        missing_atom_author,
+        entries: entry_lints,
+    };
+
+    Ok((built, lint_info))
+}
+
+fn value_has_author(val: &Value) -> bool {
+    match val {
+        Value::None => false,
+        Value::Str(s) => !s.as_str().trim().is_empty(),
+        Value::Array(arr) => !arr.is_empty(),
+        Value::Dict(dict) => !dict.is_empty(),
+        _ => true,
+    }
+}
+
+fn entry_has_author(entry: &Dict) -> bool {
+    entry.get("author").is_ok_and(value_has_author)
+        || entry.get("authors").is_ok_and(value_has_author)
+}
+
+fn resolve_raw_entry_body(
+    entry: &Dict,
+    matched: Option<(&ResolvedDocument, bool)>,
+    feed_span: Span,
+) -> SourceResult<RawEntryBody> {
+    let parse_body_val = |key: &str, val: &Value| -> SourceResult<RawEntryBody> {
+        match val {
+            Value::None => Ok(RawEntryBody::Omit),
+            Value::Str(s) => Ok(RawEntryBody::PreRenderedHtml(s.to_string())),
+            Value::Content(c) => Ok(RawEntryBody::Typst {
+                body: c.clone(),
+                from_file: false,
+            }),
+            other => Err(eco_vec![SourceDiagnostic::error(
+                feed_span,
+                eco_format!(
+                    "expected `{key}` in feed entry to be content, a string, or none, found {}",
+                    other.ty()
+                ),
+            )]),
+        }
+    };
+
+    if let Ok(val) = entry.get("body") {
+        return parse_body_val("body", val);
+    }
+    if let Ok(val) = entry.get("content") {
+        return parse_body_val("content", val);
+    }
+    if let Some((doc, _)) = matched {
+        return Ok(RawEntryBody::Typst {
+            body: doc.body.clone(),
+            from_file: doc.source.is_some(),
+        });
+    }
+    Ok(RawEntryBody::Omit)
+}
+
+fn entry_label(entry: &Dict, idx: usize) -> String {
+    if let Ok(val) = entry.get("title") {
+        match val {
+            Value::Str(s) if !s.is_empty() => return s.to_string(),
+            Value::Content(c) => {
+                let text = c.plain_text();
+                if !text.is_empty() {
+                    return text.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Ok(Value::Str(id)) = entry.get("id")
+        && !id.is_empty()
+    {
+        return id.to_string();
+    }
+    if let Ok(Value::Str(url)) = entry.get("url")
+        && !url.is_empty()
+    {
+        return url.to_string();
+    }
+    format!("entry #{}", idx + 1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_feed_entry_html(
+    world: Tracked<dyn World + '_>,
+    traced: Tracked<Traced>,
+    bundle_introspector: &Arc<TwylaIntrospector>,
+    entry_path: Option<VirtualPath>,
+    wrapped: &Content,
+    html_styles: StyleChain,
+    documents_settled: bool,
+    warnings_out: &mut Vec<SourceDiagnostic>,
+    extra_assets_out: &mut Vec<AssetReq>,
+) -> SourceResult<(String, Option<Span>)> {
+    let library = world.library();
+    let mut local: Arc<dyn Introspector> = Arc::new(EmptyIntrospector);
+    let mut final_doc = None;
+    let mut final_sink = Sink::new();
+
+    for _ in 0..MAX_ITERS {
+        let introspector = FeedEntryIntrospector {
+            local: local.clone(),
+            bundle: Arc::clone(bundle_introspector),
+            entry_path: entry_path.clone(),
+        };
+        let constraint = comemo::Constraint::new();
+        let mut entry_sink = Sink::new();
+        let html_doc = {
+            let mut entry_engine = Engine {
+                library,
+                world,
+                introspector: Protected::new(
+                    (&introspector as &dyn Introspector).track_with(&constraint),
+                ),
+                traced,
+                sink: entry_sink.track_mut(),
+                route: Route::default(),
+            };
+            typst_html::html_document(&mut entry_engine, wrapped, html_styles)?
+        };
+
+        let next_local: Arc<dyn Introspector> = html_doc.introspector().clone();
+        let next_introspector = FeedEntryIntrospector {
+            local: next_local.clone(),
+            bundle: Arc::clone(bundle_introspector),
+            entry_path: entry_path.clone(),
+        };
+        let converged = constraint.validate(&next_introspector as &dyn Introspector);
+        final_doc = Some(html_doc);
+        final_sink = entry_sink;
+        if converged {
+            break;
+        }
+        local = next_local;
+    }
+
+    for introspection in final_sink.introspections() {
+        if let Some(req) = introspection.downcast::<AssetReqIntrospect>()
+            && !matches!(req.0.spec, AssetSpec::Feed(_))
+        {
+            extra_assets_out.push(req.0.clone());
+        }
+    }
+    let delayed = final_sink.delayed();
+    warnings_out.extend(final_sink.warnings());
+    if !delayed.is_empty() && documents_settled {
+        return Err(delayed);
+    }
+
+    let html_doc = final_doc.expect("at least one html_document iteration");
+    let root = html_doc.root();
+    let body_elem = root.children.iter().find_map(|node| match node {
+        HtmlNode::Element(el) if el.tag == tag::body => Some(el),
+        _ => None,
+    });
+
+    let wrapper_span = if !root.span.is_detached() {
+        Some(root.span)
+    } else if let Some(body) = body_elem
+        && !body.span.is_detached()
+    {
+        Some(body.span)
+    } else {
+        None
+    };
+
+    let target_elem = body_elem.unwrap_or(root);
+    let bare = HtmlElement::new(tag::body).with_children(target_elem.children.clone());
+    let link_resolver = LateLinkResolver::new(None, html_doc.introspector().as_ref());
+    let serialized = typst_html::html_in_bundle(
+        &bare,
+        &HtmlOptions { pretty: false },
+        link_resolver.track(),
+    )?;
+    let inner = serialized
+        .strip_prefix("<!DOCTYPE html><body>")
+        .and_then(|s| s.strip_suffix("</body>"))
+        .unwrap_or(&serialized)
+        .to_owned();
+
+    Ok((inner, wrapper_span))
 }
 
 fn resolve_outputs(resolver: &mut Resolver, engine: &mut Engine) -> SourceResult<()> {

@@ -113,6 +113,18 @@ pub fn render_site(ctx: &TwylaContext) -> Result<Outputs, RenderError> {
     world.render()
 }
 
+/// Render a site and also return the captured [`FeedLintInfo`](crate::lint::FeedLintInfo)
+/// and feed lint diagnostics (for integration tests).
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn render_site_with_feed_lints(
+    ctx: &TwylaContext,
+) -> Result<(Outputs, Vec<crate::lint::FeedLintInfo>, Vec<SourceDiagnostic>), RenderError> {
+    let world = RenderWorld::new(ctx)?;
+    let mut resolver = Resolver::new(&world.ctx);
+    world.compile_bundle_detailed(&world.ctx.scan_content(), &mut resolver)
+}
+
 /// A render failure with no source span (setup/layout/bundle problems). The
 /// message is shown verbatim — there's no snippet to draw.
 pub(crate) fn plain_err(msg: impl Into<String>, kind: RenderErrorKind) -> RenderError {
@@ -417,6 +429,15 @@ impl RenderWorld {
         scan: &ContentScan,
         resolver: &mut Resolver,
     ) -> Result<Outputs, RenderError> {
+        self.compile_bundle_detailed(scan, resolver)
+            .map(|(outputs, _, _)| outputs)
+    }
+
+    fn compile_bundle_detailed(
+        &self,
+        scan: &ContentScan,
+        resolver: &mut Resolver,
+    ) -> Result<(Outputs, Vec<crate::lint::FeedLintInfo>, Vec<SourceDiagnostic>), RenderError> {
         // Reads through `FileStore`, so repeated calls hit the comemo
         // cache. Between compiles, call `files.reset()` and
         // `comemo::evict(..)` to invalidate.
@@ -464,6 +485,7 @@ impl RenderWorld {
             pages,
             assets,
             companions,
+            feeds,
         } = output.map_err(|errors| compile_err(&diag_world, &errors))?;
 
         let mut all = IdHashMap::new();
@@ -513,9 +535,10 @@ impl RenderWorld {
             out.meta = Some(doc);
         }
 
-        // Lint every page's final HTML. Warnings only: a lint never fails
-        // the build. A warning's span is only looked up once a lint fires.
-        let lint_warnings: Vec<SourceDiagnostic> = all
+        // Lint every page's final HTML and every built feed. Warnings only: a
+        // lint never fails the build. A page warning's span is only looked up
+        // once a lint fires.
+        let mut lint_warnings: Vec<SourceDiagnostic> = all
             .iter()
             .filter_map(|out| match out {
                 Output::Doc(d) => d.meta.as_ref().map(|meta| (d, meta)),
@@ -531,6 +554,11 @@ impl RenderWorld {
                 crate::lint::lint_page(&page, || crate::lint::page_span(&diag_world, meta))
             })
             .collect();
+        let mut feed_lint_warnings = Vec::new();
+        for feed in &feeds {
+            feed_lint_warnings.extend(crate::lint::lint_feed(feed, self.ctx.base_url.as_deref()));
+        }
+        lint_warnings.extend(feed_lint_warnings.iter().cloned());
         self.progress
             .suspend(|| emit_warnings(&diag_world, &lint_warnings));
 
@@ -580,7 +608,7 @@ impl RenderWorld {
             ));
         }
 
-        Ok(Outputs::from(all))
+        Ok((Outputs::from(all), feeds, feed_lint_warnings))
     }
 }
 
