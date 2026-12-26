@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use comemo::{Track, Tracked, TrackedMut};
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
@@ -328,83 +328,59 @@ fn eval_file(engine: &mut Engine, id: FileId) -> SourceResult<Content> {
 /// same comemo introspection convergence as counters and queries, with no
 /// style-chain channels.
 ///
-/// Every method except [`value`](Self::value) delegates to `inner`; the
-/// snapshots are cheap [`Arc`] clones of the resolver's stores (see
-/// [`Resolver::assets_snapshot`]), so building one per iteration — and keeping
-/// the per-iteration history for [`analyze`] — is nearly free.
+/// File pages are shared across all passes. Only the discovered inline pages
+/// need a new snapshot after each pass.
 pub struct TwylaIntrospector {
     inner: Arc<dyn Introspector>,
     assets: IdHashMap<Arc<ResolvedAsset>>,
-    /// The file-page rows of the `documents()` listing, as ready-made dicts.
-    /// Constant across the whole compile (derived from the eval'd files), so
-    /// shared by `Arc`.
-    file_docs: Arc<Vec<Value>>,
-    /// Per-document metadata dicts for file pages, keyed by
-    /// `document_meta_key(&doc.output)` for O(1) `value()` lookups and
-    /// per-document comemo invalidation. Constant across the whole compile.
-    file_meta: Arc<HashMap<u128, Value>>,
-    /// Raw evaluated bodies of file pages, keyed by `document_body_key(&doc.output)`.
-    /// Constant across the whole compile, so shared by `Arc`.
-    file_bodies: Arc<HashMap<u128, Content>>,
-    /// The discovered inline-page rows of the `documents()` listing, in
-    /// `documents.iter()` order, built once per iteration.
-    inline_docs: Vec<Value>,
-    /// Per-document metadata dicts for discovered inline pages, keyed by
-    /// `document_meta_key(&doc.output)` for O(1) `value()` lookups.
-    inline_meta: HashMap<u128, Value>,
-    /// Raw evaluated bodies of discovered inline pages, keyed by
-    /// `document_body_key(&doc.output)` for O(1) `value()` lookups.
-    inline_bodies: HashMap<u128, Content>,
-    /// Cached `DOCUMENTS_LIST_KEY` array (`file_docs` + `inline_docs`), built
-    /// lazily at most once per pass so repeated `documents()` calls share it.
-    documents_list: OnceLock<Value>,
+    files: Arc<DocumentTable>,
+    inline: DocumentTable,
 }
 
-impl TwylaIntrospector {
-    fn new(
-        inner: Arc<dyn Introspector>,
-        assets: IdHashMap<Arc<ResolvedAsset>>,
-        documents: &IdHashMap<Arc<ResolvedDocument>>,
-        file_docs: Arc<Vec<Value>>,
-        file_meta: Arc<HashMap<u128, Value>>,
-        file_bodies: Arc<HashMap<u128, Content>>,
-        ctx: &TwylaContext,
-    ) -> Self {
-        let mut inline_docs = Vec::with_capacity(documents.len());
-        let mut inline_meta = HashMap::with_capacity(documents.len());
-        let mut inline_bodies = HashMap::with_capacity(documents.len());
-        for doc in documents {
-            let dict = doc.to_dict(ctx).into_value();
-            inline_meta.insert(document_meta_key(&doc.output), dict.clone());
-            inline_bodies.insert(document_body_key(&doc.output), doc.body.clone());
-            inline_docs.push(dict);
+struct DocumentRow {
+    metadata: Value,
+    body: Content,
+}
+
+// Introspector::value takes opaque keys. Keep the two reads independently
+// tracked by comemo while pointing both at the same ordered row.
+enum DocumentField {
+    Metadata(usize),
+    Body(usize),
+}
+
+#[derive(Default)]
+struct DocumentTable {
+    rows: Vec<DocumentRow>,
+    index: HashMap<u128, DocumentField>,
+}
+
+impl DocumentTable {
+    fn new<'a>(docs: impl Iterator<Item = &'a ResolvedDocument>, ctx: &TwylaContext) -> Self {
+        let capacity = docs.size_hint().0;
+        let mut rows = Vec::with_capacity(capacity);
+        let mut index = HashMap::with_capacity(2 * capacity);
+        for (i, doc) in docs.enumerate() {
+            // Match the first listing entry until output conflicts are diagnosed.
+            index
+                .entry(document_meta_key(&doc.output))
+                .or_insert(DocumentField::Metadata(i));
+            index
+                .entry(document_body_key(&doc.output))
+                .or_insert(DocumentField::Body(i));
+            rows.push(DocumentRow {
+                metadata: doc.to_dict(ctx).into_value(),
+                body: doc.body.clone(),
+            });
         }
-        Self {
-            inner,
-            assets,
-            file_docs,
-            file_meta,
-            file_bodies,
-            inline_docs,
-            inline_meta,
-            inline_bodies,
-            documents_list: OnceLock::new(),
-        }
+        Self { rows, index }
     }
 
-    /// The `documents()` listing: the constant file-page rows followed by every
-    /// inline document discovered so far. Built lazily at most once per pass
-    /// and cached in `documents_list` so repeated `documents()` calls share the
-    /// resulting `Value::Array`.
-    fn documents_value(&self) -> Value {
-        self.documents_list
-            .get_or_init(|| {
-                let mut docs = Vec::with_capacity(self.file_docs.len() + self.inline_docs.len());
-                docs.extend(self.file_docs.iter().cloned());
-                docs.extend(self.inline_docs.iter().cloned());
-                Value::Array(docs.into_iter().collect())
-            })
-            .clone()
+    fn get(&self, key: u128) -> Option<Value> {
+        Some(match *self.index.get(&key)? {
+            DocumentField::Metadata(i) => self.rows[i].metadata.clone(),
+            DocumentField::Body(i) => Value::Content(self.rows[i].body.clone()),
+        })
     }
 }
 
@@ -473,7 +449,7 @@ impl Introspector for TwylaIntrospector {
         self.inner.path(location)
     }
 
-    /// Twyla's extension: answer the documents-listing key with the cached
+    /// Twyla's extension: answer the documents-listing key with the ordered
     /// `documents()` array, per-document metadata keys with each page's dict,
     /// per-document body keys with each page's raw evaluated `Content`, and any
     /// asset-spec-hash key with the resolved asset (as a `Value::Dyn`, downcast
@@ -481,19 +457,11 @@ impl Introspector for TwylaIntrospector {
     /// bundle introspector.
     fn value(&self, key: u128) -> Option<Value> {
         if key == DOCUMENTS_LIST_KEY {
-            return Some(self.documents_value());
+            let rows = self.files.rows.iter().chain(&self.inline.rows);
+            return Some(Value::Array(rows.map(|row| row.metadata.clone()).collect()));
         }
-        if let Some(meta) = self.file_meta.get(&key) {
-            return Some(meta.clone());
-        }
-        if let Some(meta) = self.inline_meta.get(&key) {
-            return Some(meta.clone());
-        }
-        if let Some(body) = self.file_bodies.get(&key) {
-            return Some(Value::Content(body.clone()));
-        }
-        if let Some(body) = self.inline_bodies.get(&key) {
-            return Some(Value::Content(body.clone()));
+        if let Some(value) = self.files.get(key).or_else(|| self.inline.get(key)) {
+            return Some(value);
         }
         // Keyed by `hash_spec(spec)`, not the spec itself, so this is a scan
         // rather than a map lookup — the asset set is small.
@@ -538,41 +506,18 @@ fn compile_bundle_loop(
         .collect();
     let styles = base.chain(&combined);
 
-    // The file-page rows of `documents()`, their per-document metadata lookup
-    // entries, and their raw bodies are constant across the compile; build them
-    // once and share into every introspector wrapper without calling `to_dict`
-    // twice.
-    let mut file_docs = Vec::with_capacity(files.len());
-    let mut file_meta = HashMap::with_capacity(files.len());
-    let mut file_bodies = HashMap::with_capacity(files.len());
-    for file in files {
-        let dict = file.doc.to_dict(ctx).into_value();
-        file_meta
-            .entry(document_meta_key(&file.doc.output))
-            .or_insert_with(|| dict.clone());
-        file_bodies
-            .entry(document_body_key(&file.doc.output))
-            .or_insert_with(|| file.doc.body.clone());
-        file_docs.push(dict);
-    }
-    let file_docs = Arc::new(file_docs);
-    let file_meta = Arc::new(file_meta);
-    let file_bodies = Arc::new(file_bodies);
+    let file_docs = Arc::new(DocumentTable::new(files.iter().map(|file| &file.doc), ctx));
 
     // The first iteration realizes against an empty introspector; subsequent
     // ones against the previous iteration's output wrapper. We keep every output
     // wrapper so `analyze` can replay each recorded introspection across the
     // whole history on non-convergence.
-    let empty_documents = IdHashMap::new();
-    let empty = TwylaIntrospector::new(
-        Arc::new(EmptyIntrospector),
-        IdHashMap::new(),
-        &empty_documents,
-        file_docs.clone(),
-        file_meta.clone(),
-        file_bodies.clone(),
-        ctx,
-    );
+    let empty = TwylaIntrospector {
+        inner: Arc::new(EmptyIntrospector),
+        assets: IdHashMap::new(),
+        files: file_docs.clone(),
+        inline: DocumentTable::default(),
+    };
     let mut history: Vec<TwylaIntrospector> = Vec::new();
     // Cache wrapped inline document bodies by `(output, doc_hash)` so each
     // distinct discovered inline document (body + all metadata passed to
@@ -706,15 +651,12 @@ fn compile_bundle_loop(
         // wrapped with the *post-discovery* asset/document snapshot.
         let documents = resolver.documents_snapshot();
         let documents_settled = same_documents(&documents_in, &documents);
-        let output = TwylaIntrospector::new(
-            document.introspector.clone(),
-            resolver.assets_snapshot(),
-            &documents,
-            file_docs.clone(),
-            file_meta.clone(),
-            file_bodies.clone(),
-            ctx,
-        );
+        let output = TwylaIntrospector {
+            inner: document.introspector.clone(),
+            assets: resolver.assets_snapshot(),
+            files: file_docs.clone(),
+            inline: DocumentTable::new(documents.iter().map(Arc::as_ref), ctx),
+        };
 
         if documents_settled && constraint.validate(&output as &dyn Introspector) {
             for warning in pass_inline_warnings {
@@ -830,9 +772,7 @@ fn is_twyla_introspection(introspection: &Introspection) -> bool {
             .downcast::<ResolvedDocumentIntrospect>()
             .is_some()
         || introspection.downcast::<DocumentAtIntrospect>().is_some()
-        || introspection
-            .downcast::<DocumentBodyIntrospect>()
-            .is_some()
+        || introspection.downcast::<DocumentBodyIntrospect>().is_some()
         || introspection
             .downcast::<DocumentBodyAtIntrospect>()
             .is_some()
@@ -1896,7 +1836,8 @@ mod tests {
             "inline page self metadata/body failed:\n{page2}"
         );
         assert!(
-            page2.contains("|ASSET:https://example.com/assets/") && !page2.contains("__twyla-asset-pending__"),
+            page2.contains("|ASSET:https://example.com/assets/")
+                && !page2.contains("__twyla-asset-pending__"),
             "inline page asset URL did not resolve:\n{page2}"
         );
     }
@@ -2088,13 +2029,9 @@ mod tests {
         );
     }
 
-    /// `TwylaIntrospector` serves per-document metadata via `document_meta_key`
-    /// without touching `DOCUMENTS_LIST_KEY`, resolves Pass-1 fallback values
-    /// when `inner` is `EmptyIntrospector`, isolates comemo constraints from
-    /// unrelated pages, preserves file-over-inline precedence, and caches the
-    /// `DOCUMENTS_LIST_KEY` array in its `OnceLock`.
+    /// Individual reads track only their page. Listings track all metadata.
     #[test]
-    fn introspector_per_document_meta_isolation_and_list_caching() {
+    fn introspector_per_document_isolation_and_listing() {
         use typst::introspection::Introspect as _;
 
         let dir = tempfile::tempdir().unwrap();
@@ -2118,34 +2055,13 @@ mod tests {
             span: DeclSpan(Span::detached()),
         };
 
-        let build_intro = |file_list: &[ResolvedDocument], inline_list: &[ResolvedDocument]| {
-            let mut file_docs = Vec::new();
-            let mut file_meta = HashMap::new();
-            let mut file_bodies = HashMap::new();
-            for doc in file_list {
-                let dict = doc.to_dict(&ctx).into_value();
-                file_meta
-                    .entry(document_meta_key(&doc.output))
-                    .or_insert_with(|| dict.clone());
-                file_bodies
-                    .entry(document_body_key(&doc.output))
-                    .or_insert_with(|| doc.body.clone());
-                file_docs.push(dict);
-            }
-            let mut inline_map = IdHashMap::new();
-            for doc in inline_list {
-                inline_map.insert_overwrite(Arc::new(doc.clone()));
-            }
-            TwylaIntrospector::new(
-                Arc::new(EmptyIntrospector),
-                IdHashMap::new(),
-                &inline_map,
-                Arc::new(file_docs),
-                Arc::new(file_meta),
-                Arc::new(file_bodies),
-                &ctx,
-            )
-        };
+        let build_intro =
+            |file_list: &[ResolvedDocument], inline_list: &[ResolvedDocument]| TwylaIntrospector {
+                inner: Arc::new(EmptyIntrospector),
+                assets: IdHashMap::new(),
+                files: Arc::new(DocumentTable::new(file_list.iter(), &ctx)),
+                inline: DocumentTable::new(inline_list.iter(), &ctx),
+            };
 
         let inline_a = make_doc("inline-a.html", "IA1");
         let intro_v1 = build_intro(
@@ -2228,10 +2144,6 @@ mod tests {
             .is_none()
         );
         assert!(
-            intro_v1.documents_list.get().is_none(),
-            "DocumentAtIntrospect should not initialize DOCUMENTS_LIST_KEY"
-        );
-        assert!(
             constraint_file.validate(&intro_v2 as &dyn Introspector),
             "changing unrelated pages should not invalidate DocumentAtIntrospect"
         );
@@ -2251,10 +2163,6 @@ mod tests {
             &Value::Str(Str::from("https://example.com/inline-a.html"))
         );
         assert!(
-            intro_v1.documents_list.get().is_none(),
-            "ResolvedDocumentIntrospect should not initialize DOCUMENTS_LIST_KEY"
-        );
-        assert!(
             constraint_inline.validate(&intro_v2 as &dyn Introspector),
             "changing unrelated pages should not invalidate ResolvedDocumentIntrospect"
         );
@@ -2269,28 +2177,37 @@ mod tests {
             &[make_doc("same.html", "FromInline")],
         );
         let Some(Value::Dict(prec_dict)) = intro_prec.value(document_meta_key("same.html")) else {
-            panic!("expected dict from file_meta");
+            panic!("expected file metadata");
         };
         assert_eq!(
             prec_dict.get("title").unwrap(),
             &Value::Content(typst::text::TextElem::packed("FromFile"))
         );
 
-        // 4. `DOCUMENTS_LIST_KEY` caches the built array in `OnceLock` and invalidates on list changes.
+        assert_eq!(
+            intro_prec.value(document_body_key("same.html")),
+            Some(Value::Content(typst::text::TextElem::packed(
+                "body-FromFile"
+            )))
+        );
+
+        // 4. Listing order and individual lookups agree across both tables.
         let constraint_list = comemo::Constraint::new();
         let list_a = DocumentsArrayIntrospect.introspect(
             &mut engine,
             (&intro_v1 as &dyn Introspector).track_with(&constraint_list),
         );
-        assert!(intro_v1.documents_list.get().is_some());
-        let Some(Value::Array(list_b)) = intro_v1.value(DOCUMENTS_LIST_KEY) else {
-            panic!("expected cached Value::Array");
-        };
         assert_eq!(list_a.len(), 3);
-        assert!(
-            std::ptr::eq(list_a.as_slice().as_ptr(), list_b.as_slice().as_ptr()),
-            "DOCUMENTS_LIST_KEY should share the cached Array buffer across calls"
-        );
+        for (row, output) in list_a.as_slice().iter().zip([
+            "page-a/index.html",
+            "page-b/index.html",
+            "inline-a.html",
+        ]) {
+            assert_eq!(
+                Some(row),
+                intro_v1.value(document_meta_key(output)).as_ref()
+            );
+        }
         assert!(
             !constraint_list.validate(&intro_v2 as &dyn Introspector),
             "documents() constraint must invalidate when any page changes"
@@ -2317,9 +2234,13 @@ mod tests {
         assert_eq!(compiled.iterations, 2);
         let main = doc_html(&outputs, "index.html");
         // File pages appear before discovered inline documents.
-        let idx_a = main.find("/a/index.html:Page A;").expect("Page A in documents()");
+        let idx_a = main
+            .find("/a/index.html:Page A;")
+            .expect("Page A in documents()");
         let idx_home = main.find("/index.html:Home;").expect("Home in documents()");
-        let idx_extra = main.find("/extra.html:Extra;").expect("Extra in documents()");
+        let idx_extra = main
+            .find("/extra.html:Extra;")
+            .expect("Extra in documents()");
         assert!(
             idx_a < idx_extra && idx_home < idx_extra,
             "file pages should precede inline documents in documents():\n{main}"
