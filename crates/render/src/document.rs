@@ -3,7 +3,7 @@
 use std::hash::{Hash, Hasher};
 
 use comemo::{Track, Tracked};
-use ecow::{EcoString, eco_vec};
+use ecow::{EcoString, eco_format, eco_vec};
 use iddqd::IdHashItem;
 use sha2::{Digest, Sha256};
 use typst::diag::{At as _, SourceDiagnostic, SourceResult};
@@ -406,6 +406,134 @@ impl TwylaDocument {
             _ => Ok(None),
         }
     }
+
+    /// Returns a page's raw evaluated Typst `content` body, or `none` if no
+    /// matching page exists.
+    ///
+    /// Page bodies are intentionally omitted from #link(<documents>)[`documents()`]
+    /// so listing pages are not invalidated when an unrelated page's prose
+    /// changes. Call `document.body(..)` inside `#context` when you actually
+    /// need a page's content (for example to compute word counts, extract
+    /// excerpts with #link(<plain-text>)[`plain-text()`], or transclude content).
+    ///
+    /// Supports four call forms, all requiring `#context`:
+    ///
+    /// - `document.body()`: the _current_ page's body.
+    /// - `document.body(dict)`: looks up the body for a #link(<documents>)[`documents()`]
+    ///   dictionary (via its `output` path). If `dict` already contains a `body`
+    ///   key, that value is returned directly (`content` or `none`), allowing
+    ///   per-entry overrides or opt-outs such as `(..doc, body: none)`.
+    /// - `document.body(path)`: looks up a page by its bundle output path
+    ///   (leading `/` optional, e.g. `"/blog/post/index.html"`), returning
+    ///   `none` if no page has that output.
+    /// - `doc.body()` (or `document.body(doc)` on an inline `document(..)[..]`):
+    ///   returns that inline page's body and registers the inline document for
+    ///   emission (matching `.url()` and `.source()`).
+    ///
+    /// Note that transcluding another routed page's body directly into HTML
+    /// content can produce duplicate `<label>` errors if that page defines
+    /// labels; prefer inspecting it (e.g. with #link(<plain-text>)[`plain-text()`])
+    /// when you only need derived text.
+    ///
+    /// ```example
+    /// #context {
+    ///   for post in documents().filter(d => d.kind == "post") {
+    ///     let body = document.body(post)
+    ///     if body != none {
+    ///       let words = plain-text(body).split().len()
+    ///       [#post.title (#words words)]
+    ///     }
+    ///   }
+    /// }
+    /// ```
+    #[func(contextual, name = "body")]
+    fn get_body(
+        engine: &mut Engine,
+        context: Tracked<Context>,
+        span: Span,
+        /// Which page's body to retrieve: omitted (`none`) for the current
+        /// page, a `documents()` dictionary, a bundle output path (`str`), or
+        /// an inline `document(..)[..]` element (also passed implicitly by
+        /// `doc.body()`).
+        #[default]
+        target: Option<DocumentBodyTarget>,
+    ) -> SourceResult<Option<Content>> {
+        let styles = context.styles().at(span)?;
+        match target {
+            None => {
+                let loc = context.location().at(span)?;
+                Ok(engine.introspect(DocumentBodyAtIntrospect(loc)))
+            }
+            Some(DocumentBodyTarget::Dict(dict)) => {
+                if let Ok(val) = dict.get("body") {
+                    return match val {
+                        Value::None => Ok(None),
+                        Value::Content(content) => Ok(Some(content.clone())),
+                        other => Err(eco_vec![SourceDiagnostic::error(
+                            span,
+                            eco_format!(
+                                "expected `body` in document dictionary to be content or none, found {}",
+                                other.ty()
+                            ),
+                        )]),
+                    };
+                }
+                match dict.get("output") {
+                    Ok(Value::Str(output)) => {
+                        let key = output.trim_start_matches('/').to_string();
+                        Ok(engine.introspect(DocumentBodyIntrospect(key)))
+                    }
+                    Ok(other) => Err(eco_vec![SourceDiagnostic::error(
+                        span,
+                        eco_format!(
+                            "expected `output` in document dictionary to be a string, found {}",
+                            other.ty()
+                        ),
+                    )]),
+                    Err(_) => Err(eco_vec![SourceDiagnostic::error(
+                        span,
+                        "expected a document dictionary with a `body` or `output` key",
+                    )]),
+                }
+            }
+            Some(DocumentBodyTarget::Path(path)) => {
+                let key = path.trim_start_matches('/').to_string();
+                Ok(engine.introspect(DocumentBodyIntrospect(key)))
+            }
+            Some(DocumentBodyTarget::Elem(content)) => {
+                let Some(elem) = content.to_packed::<TwylaDocument>() else {
+                    return Err(eco_vec![SourceDiagnostic::error(
+                        span,
+                        "expected a `document(..)` element, a document dictionary, or an output path",
+                    )]);
+                };
+                let doc = request(engine, styles, elem)?;
+                let body = doc.body.clone();
+                engine.introspect(ResolvedDocumentIntrospect(doc));
+                Ok(Some(body))
+            }
+        }
+    }
+}
+
+/// Target accepted by [`TwylaDocument::body`].
+#[derive(Debug, Clone)]
+pub enum DocumentBodyTarget {
+    Dict(Dict),
+    Path(Str),
+    Elem(Content),
+}
+
+cast! {
+    DocumentBodyTarget,
+    self => match self {
+        Self::Dict(v) => v.into_value(),
+        Self::Path(v) => v.into_value(),
+        Self::Elem(v) => v.into_value(),
+    },
+    v: Dict => Self::Dict(v),
+    v: Str => Self::Path(v),
+    v: Content => Self::Elem(v),
 }
 
 fn lookup_meta(
@@ -575,6 +703,64 @@ pub(crate) fn derive_output(
 }
 
 pub const DOCUMENTS_LIST_KEY: u128 = 0xdb18a2675fe9365ff4f5e2734237ff5c;
+
+/// Introspector value key for a single page's raw evaluated `Content` body,
+/// keyed by its normalized (no-leading-slash) bundle output path.
+pub fn document_body_key(output: &str) -> u128 {
+    typst_utils::hash128(&("__twyla_doc_body__", output.trim_start_matches('/')))
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct DocumentBodyIntrospect(pub String);
+
+impl Introspect for DocumentBodyIntrospect {
+    type Output = Option<Content>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        match introspector.value(document_body_key(&self.0)) {
+            Some(Value::Content(content)) => Some(content),
+            _ => None,
+        }
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "page body did not stabilize").with_hint(
+            eco_format!(
+                "`document.body(\"/{}\")` resolves differently each pass",
+                self.0.trim_start_matches('/')
+            ),
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct DocumentBodyAtIntrospect(pub Location);
+
+impl Introspect for DocumentBodyAtIntrospect {
+    type Output = Option<Content>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        let path = introspector.path(self.0)?;
+        let at_output = path.get_without_slash();
+        match introspector.value(document_body_key(at_output)) {
+            Some(Value::Content(content)) => Some(content),
+            _ => None,
+        }
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "this page's body did not stabilize")
+            .with_hint("`document.body()` for the current page resolves differently each pass")
+    }
+}
 
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub struct ResolvedDocumentIntrospect(pub ResolvedDocument);
