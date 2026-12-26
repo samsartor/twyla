@@ -25,12 +25,16 @@ Near the top of a content file, configure the page with `#set document(..)`:
 
 Inside `#context`, a page can read its own fields (`document.title`,
 `document.output`, `document.extra`, `document.url()`, `document.source()`,
-`document.body()`), and any page or template can enumerate the entire site with
-#link(<documents>)[`documents()`] — or fetch any page's raw evaluated Typst
-body on demand with #link(<document-body>)[`document.body(..)`] (passing a
-`documents()` dictionary, a bundle output path, or an inline `document(..)`).
-Because inline documents participate in the same fixed-point pass, a listing or
-pagination loop can read `documents()` and emit new pages dynamically.
+`document.location()`, `document.body()`), and any page or template can
+enumerate the entire site with #link(<documents>)[`documents()`]. To inspect a
+single page in the bundle, use
+#link(<document-location>)[`document.location(..)`] to scope introspection
+queries (such as `query(selector(heading).within(document.location()))`) or
+#link(<document-body>)[`document.body(..)`] to fetch its raw evaluated Typst
+body — both accept a `documents()` dictionary, a bundle output path, or an
+inline `document(..)`. Because inline documents participate in the same
+fixed-point pass, a listing or pagination loop can read `documents()` and emit
+new pages dynamically.
 
 == Project layout & routing <project-layout>
 

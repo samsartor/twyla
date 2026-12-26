@@ -13,7 +13,10 @@ use typst::foundations::{
     IntoValue as _, NativeElement as _, Packed, Scope, Settable, ShowFn, Smart, Str, StyleChain,
     Value, cast, elem, func, scope,
 };
-use typst::introspection::{History, Introspect, Introspector, Location};
+use typst::introspection::{
+    DocumentIntrospection, History, Introspect, Introspector, Location, QueryFirstIntrospection,
+};
+use typst::model::DocumentElem;
 use typst::syntax::{FileId, Span, VirtualRoot};
 
 use crate::redirect::{Redirect, RedirectStatus};
@@ -409,6 +412,77 @@ impl TwylaDocument {
         }
     }
 
+    /// Returns the bundle `location` of a page, or `none` if an explicit target
+    /// matches no emitted page.
+    ///
+    /// Use this inside `#context` to scope Typst introspection queries to a
+    /// single page of the site bundle.
+    ///
+    /// Supports four call forms, all requiring `#context`:
+    ///
+    /// - `document.location()`: the current enclosing bundle document's
+    ///   `location`, usable directly with
+    ///   `query(selector(heading).within(document.location()))`.
+    /// - `document.location(dict)`: looks up a page from a
+    ///   #link(<documents>)[`documents()`] dictionary (via its `output` path),
+    ///   returning `none` if no page has that output.
+    /// - `document.location(path)`: looks up a page by its bundle output path
+    ///   (leading `/` optional, e.g. `"/blog/post/index.html"`), returning
+    ///   `none` if no page has that output.
+    /// - `document.location(doc)`: looks up an inline `document(..)[..]`
+    ///   element and registers it for emission.
+    ///
+    /// ```example
+    /// #context {
+    ///   let headings = query(selector(heading).within(document.location()))
+    ///   for h in headings [
+    ///     - #link(h.location(), h.body)
+    ///   ]
+    /// }
+    /// ```
+    #[func(contextual, name = "location")]
+    fn get_location(
+        engine: &mut Engine,
+        context: Tracked<Context>,
+        span: Span,
+        /// The current page by default, a document dictionary, an output path,
+        /// or an inline document element.
+        #[default]
+        target: Option<DocumentTarget>,
+    ) -> SourceResult<Option<Location>> {
+        let output = match target {
+            None => {
+                let here = context.location().at(span)?;
+                // On the first pass there is no bundle yet. Keep within()
+                // usable while the tracked lookup settles.
+                return Ok(Some(
+                    engine
+                        .introspect(DocumentIntrospection(here, span))
+                        .unwrap_or(here),
+                ));
+            }
+            Some(DocumentTarget::Dict(dict)) => dictionary_output(&dict, span, "`output`")?,
+            Some(DocumentTarget::Path(path)) => path.trim_start_matches('/').to_string(),
+            Some(DocumentTarget::Elem(content)) => {
+                let doc = request_element(engine, context.styles().at(span)?, &content, span)?;
+                let output = doc.output.clone();
+                engine.introspect(ResolvedDocumentIntrospect(doc));
+                output
+            }
+        };
+        let elem = DocumentElem::ELEM;
+        let selector = elem.where_(
+            [(
+                elem.field_id("path").unwrap(),
+                eco_format!("/{output}").into_value(),
+            )]
+            .into(),
+        );
+        Ok(engine
+            .introspect(QueryFirstIntrospection(selector, span))
+            .and_then(|doc| doc.location()))
+    }
+
     /// Returns a page's raw evaluated Typst `content` body, or `none` if no
     /// matching page exists.
     ///
@@ -458,7 +532,7 @@ impl TwylaDocument {
         /// an inline `document(..)[..]` element (also passed implicitly by
         /// `doc.body()`).
         #[default]
-        target: Option<DocumentBodyTarget>,
+        target: Option<DocumentTarget>,
     ) -> SourceResult<Option<Content>> {
         let styles = context.styles().at(span)?;
         match target {
@@ -470,7 +544,7 @@ impl TwylaDocument {
                     fallback_output,
                 }))
             }
-            Some(DocumentBodyTarget::Dict(dict)) => {
+            Some(DocumentTarget::Dict(dict)) => {
                 if let Ok(val) = dict.get("body") {
                     return match val {
                         Value::None => Ok(None),
@@ -484,36 +558,15 @@ impl TwylaDocument {
                         )]),
                     };
                 }
-                match dict.get("output") {
-                    Ok(Value::Str(output)) => {
-                        let key = output.trim_start_matches('/').to_string();
-                        Ok(engine.introspect(DocumentBodyIntrospect(key)))
-                    }
-                    Ok(other) => Err(eco_vec![SourceDiagnostic::error(
-                        span,
-                        eco_format!(
-                            "expected `output` in document dictionary to be a string, found {}",
-                            other.ty()
-                        ),
-                    )]),
-                    Err(_) => Err(eco_vec![SourceDiagnostic::error(
-                        span,
-                        "expected a document dictionary with a `body` or `output` key",
-                    )]),
-                }
+                let key = dictionary_output(&dict, span, "`body` or `output`")?;
+                Ok(engine.introspect(DocumentBodyIntrospect(key)))
             }
-            Some(DocumentBodyTarget::Path(path)) => {
+            Some(DocumentTarget::Path(path)) => {
                 let key = path.trim_start_matches('/').to_string();
                 Ok(engine.introspect(DocumentBodyIntrospect(key)))
             }
-            Some(DocumentBodyTarget::Elem(content)) => {
-                let Some(elem) = content.to_packed::<TwylaDocument>() else {
-                    return Err(eco_vec![SourceDiagnostic::error(
-                        span,
-                        "expected a `document(..)` element, a document dictionary, or an output path",
-                    )]);
-                };
-                let doc = request(engine, styles, elem)?;
+            Some(DocumentTarget::Elem(content)) => {
+                let doc = request_element(engine, styles, &content, span)?;
                 let body = doc.body.clone();
                 engine.introspect(ResolvedDocumentIntrospect(doc));
                 Ok(Some(body))
@@ -522,16 +575,48 @@ impl TwylaDocument {
     }
 }
 
-/// Target accepted by [`TwylaDocument::body`].
+fn dictionary_output(dict: &Dict, span: Span, keys: &str) -> SourceResult<String> {
+    match dict.get("output") {
+        Ok(Value::Str(output)) => Ok(output.trim_start_matches('/').to_string()),
+        Ok(other) => Err(eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!(
+                "expected `output` in document dictionary to be a string, found {}",
+                other.ty()
+            ),
+        )]),
+        Err(_) => Err(eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!("expected a document dictionary with {keys}"),
+        )]),
+    }
+}
+
+fn request_element(
+    engine: &mut Engine,
+    styles: StyleChain,
+    content: &Content,
+    span: Span,
+) -> SourceResult<ResolvedDocument> {
+    let Some(elem) = content.to_packed::<TwylaDocument>() else {
+        return Err(eco_vec![SourceDiagnostic::error(
+            span,
+            "expected a `document(..)` element, a document dictionary, or an output path",
+        )]);
+    };
+    request(engine, styles, elem)
+}
+
+/// Target accepted by `document.body` and `document.location`.
 #[derive(Debug, Clone)]
-pub enum DocumentBodyTarget {
+pub enum DocumentTarget {
     Dict(Dict),
     Path(Str),
     Elem(Content),
 }
 
 cast! {
-    DocumentBodyTarget,
+    DocumentTarget,
     self => match self {
         Self::Dict(v) => v.into_value(),
         Self::Path(v) => v.into_value(),

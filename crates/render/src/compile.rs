@@ -1501,6 +1501,56 @@ mod tests {
     }
 
     #[test]
+    fn document_location_scopes_queries() {
+        let outputs = compile_outputs(
+            r#"
+= Main
+#let count(loc) = query(selector(heading).within(loc)).len()
+#let note = document(output: "notes/note.html")[
+  = One
+  = Two
+  #context [Local:#count(document.location())]
+]
+#context {
+  [Local:#count(document.location())]
+  let loc = document.location(note)
+  if loc != none {
+    [Remote:#count(loc)]
+    assert.eq(loc, document.location("/notes/note.html"))
+    assert.eq(loc, document.location("notes/note.html"))
+    for doc in documents() {
+      assert.eq(document.location(doc), if doc.output == "/notes/note.html" { loc } else { document.location() })
+    }
+  }
+  assert.eq(document.location("absent.html"), none)
+}
+"#,
+        );
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("Local:1") && main.contains("Remote:2"),
+            "{main}"
+        );
+        let note = doc_html(&outputs, "notes/note.html");
+        assert!(note.contains("Local:2"), "{note}");
+    }
+
+    #[test]
+    fn document_location_invalid_targets_error_cleanly() {
+        for (target, message) in [
+            ("(body: [override])", "dictionary with `output`"),
+            (
+                "(output: 42)",
+                "expected `output` in document dictionary to be a string",
+            ),
+            ("[other]", "expected a `document(..)` element"),
+        ] {
+            let error = compile_main_err(&format!("#context document.location({target})"));
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[test]
     fn document_body_current_page_file_and_inline() {
         let outputs = compile_outputs(concat!(
             "Alpha beta gamma.\n",
