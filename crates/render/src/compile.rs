@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use comemo::{Track, Tracked, TrackedMut};
 use ecow::{EcoString, EcoVec, eco_format, eco_vec};
@@ -33,7 +33,8 @@ use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
 use crate::document::{
     DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentBodyAtIntrospect,
     DocumentBodyIntrospect, DocumentOutput, DocumentsArrayIntrospect, ResolvedDocument,
-    ResolvedDocumentIntrospect, TwylaDocument, derive_output, document_body_key,
+    ResolvedDocumentIntrospect, TwylaCurrentDocument, TwylaDocument, derive_output,
+    document_body_key, document_meta_key,
 };
 use crate::progress;
 use crate::redirect::{Redirect, RedirectStatus};
@@ -53,6 +54,9 @@ pub struct CompiledBundle {
     /// Companions to emit on their own: see
     /// [`Resolver::read_only_file_companions`].
     pub companions: Vec<Companion>,
+    /// Number of layout iterations the fixed-point loop ran.
+    #[cfg(test)]
+    pub iterations: usize,
 }
 
 /// Compile `pages` into a [`Bundle`] *and* harvest each page's twyla
@@ -178,9 +182,11 @@ fn compile_bundle_impl(
 
     // One fixed point: typst introspection, asset resolution, and document
     // discovery all converge together (see [`compile_bundle_loop`]).
-    let bundle = compile_bundle_loop(
+    let (bundle, iterations) = compile_bundle_loop(
         ctx, world, template, traced, sink, &files, resolver, progress,
     )?;
+    #[cfg(not(test))]
+    let _ = iterations;
 
     // Every page (file pages first, then discovered inline documents — both
     // already `ResolvedDocument`s) and every emittable asset, as the flat lists
@@ -194,6 +200,8 @@ fn compile_bundle_impl(
         pages,
         assets,
         companions,
+        #[cfg(test)]
+        iterations,
     })
 }
 
@@ -327,33 +335,76 @@ fn eval_file(engine: &mut Engine, id: FileId) -> SourceResult<Content> {
 pub struct TwylaIntrospector {
     inner: Arc<dyn Introspector>,
     assets: IdHashMap<Arc<ResolvedAsset>>,
-    documents: IdHashMap<Arc<ResolvedDocument>>,
     /// The file-page rows of the `documents()` listing, as ready-made dicts.
     /// Constant across the whole compile (derived from the eval'd files), so
-    /// shared by `Arc`; the discovered inline documents are appended.
+    /// shared by `Arc`.
     file_docs: Arc<Vec<Value>>,
+    /// Per-document metadata dicts for file pages, keyed by
+    /// `document_meta_key(&doc.output)` for O(1) `value()` lookups and
+    /// per-document comemo invalidation. Constant across the whole compile.
+    file_meta: Arc<HashMap<u128, Value>>,
     /// Raw evaluated bodies of file pages, keyed by `document_body_key(&doc.output)`.
     /// Constant across the whole compile, so shared by `Arc`.
     file_bodies: Arc<HashMap<u128, Content>>,
+    /// The discovered inline-page rows of the `documents()` listing, in
+    /// `documents.iter()` order, built once per iteration.
+    inline_docs: Vec<Value>,
+    /// Per-document metadata dicts for discovered inline pages, keyed by
+    /// `document_meta_key(&doc.output)` for O(1) `value()` lookups.
+    inline_meta: HashMap<u128, Value>,
     /// Raw evaluated bodies of discovered inline pages, keyed by
     /// `document_body_key(&doc.output)` for O(1) `value()` lookups.
     inline_bodies: HashMap<u128, Content>,
-    /// For deriving each discovered document's `url` in the listing.
-    ctx: TwylaContext,
+    /// Cached `DOCUMENTS_LIST_KEY` array (`file_docs` + `inline_docs`), built
+    /// lazily at most once per pass so repeated `documents()` calls share it.
+    documents_list: OnceLock<Value>,
 }
 
 impl TwylaIntrospector {
+    fn new(
+        inner: Arc<dyn Introspector>,
+        assets: IdHashMap<Arc<ResolvedAsset>>,
+        documents: &IdHashMap<Arc<ResolvedDocument>>,
+        file_docs: Arc<Vec<Value>>,
+        file_meta: Arc<HashMap<u128, Value>>,
+        file_bodies: Arc<HashMap<u128, Content>>,
+        ctx: &TwylaContext,
+    ) -> Self {
+        let mut inline_docs = Vec::with_capacity(documents.len());
+        let mut inline_meta = HashMap::with_capacity(documents.len());
+        let mut inline_bodies = HashMap::with_capacity(documents.len());
+        for doc in documents {
+            let dict = doc.to_dict(ctx).into_value();
+            inline_meta.insert(document_meta_key(&doc.output), dict.clone());
+            inline_bodies.insert(document_body_key(&doc.output), doc.body.clone());
+            inline_docs.push(dict);
+        }
+        Self {
+            inner,
+            assets,
+            file_docs,
+            file_meta,
+            file_bodies,
+            inline_docs,
+            inline_meta,
+            inline_bodies,
+            documents_list: OnceLock::new(),
+        }
+    }
+
     /// The `documents()` listing: the constant file-page rows followed by every
-    /// inline document discovered so far. Recomputed per call — `value` is hit a
-    /// bounded number of times per realization and the set is small.
+    /// inline document discovered so far. Built lazily at most once per pass
+    /// and cached in `documents_list` so repeated `documents()` calls share the
+    /// resulting `Value::Array`.
     fn documents_value(&self) -> Value {
-        let mut docs = (*self.file_docs).clone();
-        docs.extend(
-            self.documents
-                .iter()
-                .map(|stored| stored.to_dict(&self.ctx).into_value()),
-        );
-        Value::Array(docs.into_iter().collect())
+        self.documents_list
+            .get_or_init(|| {
+                let mut docs = Vec::with_capacity(self.file_docs.len() + self.inline_docs.len());
+                docs.extend(self.file_docs.iter().cloned());
+                docs.extend(self.inline_docs.iter().cloned());
+                Value::Array(docs.into_iter().collect())
+            })
+            .clone()
     }
 }
 
@@ -422,14 +473,21 @@ impl Introspector for TwylaIntrospector {
         self.inner.path(location)
     }
 
-    /// Twyla's extension: answer the documents-listing key with the current
-    /// `documents()` array, per-document body keys with each page's raw
-    /// evaluated `Content`, and any asset-spec-hash key with the resolved asset
-    /// (as a `Value::Dyn`, downcast back by [`AssetReqIntrospect`]). Everything
-    /// else falls through to the bundle introspector.
+    /// Twyla's extension: answer the documents-listing key with the cached
+    /// `documents()` array, per-document metadata keys with each page's dict,
+    /// per-document body keys with each page's raw evaluated `Content`, and any
+    /// asset-spec-hash key with the resolved asset (as a `Value::Dyn`, downcast
+    /// back by [`AssetReqIntrospect`]). Everything else falls through to the
+    /// bundle introspector.
     fn value(&self, key: u128) -> Option<Value> {
         if key == DOCUMENTS_LIST_KEY {
             return Some(self.documents_value());
+        }
+        if let Some(meta) = self.file_meta.get(&key) {
+            return Some(meta.clone());
+        }
+        if let Some(meta) = self.inline_meta.get(&key) {
+            return Some(meta.clone());
         }
         if let Some(body) = self.file_bodies.get(&key) {
             return Some(Value::Content(body.clone()));
@@ -472,7 +530,7 @@ fn compile_bundle_loop(
     files: &[WrappedFile],
     resolver: &mut Resolver,
     progress: &MultiProgress,
-) -> SourceResult<Bundle> {
+) -> SourceResult<(Bundle, usize)> {
     let library = world.library();
     let base = StyleChain::new(&library.styles);
     let combined: Styles = [TargetElem::target.set(Bundle::target()).wrap()]
@@ -480,35 +538,41 @@ fn compile_bundle_loop(
         .collect();
     let styles = base.chain(&combined);
 
-    // The file-page rows of `documents()` and their raw bodies are constant
-    // across the compile; build them once and share into every introspector
-    // wrapper.
-    let file_docs: Arc<Vec<Value>> = Arc::new(
-        files
-            .iter()
-            .map(|file| file.doc.to_dict(ctx).into_value())
-            .collect(),
-    );
-    let file_bodies: Arc<HashMap<u128, Content>> = Arc::new(
-        files
-            .iter()
-            .map(|file| (document_body_key(&file.doc.output), file.doc.body.clone()))
-            .collect(),
-    );
+    // The file-page rows of `documents()`, their per-document metadata lookup
+    // entries, and their raw bodies are constant across the compile; build them
+    // once and share into every introspector wrapper without calling `to_dict`
+    // twice.
+    let mut file_docs = Vec::with_capacity(files.len());
+    let mut file_meta = HashMap::with_capacity(files.len());
+    let mut file_bodies = HashMap::with_capacity(files.len());
+    for file in files {
+        let dict = file.doc.to_dict(ctx).into_value();
+        file_meta
+            .entry(document_meta_key(&file.doc.output))
+            .or_insert_with(|| dict.clone());
+        file_bodies
+            .entry(document_body_key(&file.doc.output))
+            .or_insert_with(|| file.doc.body.clone());
+        file_docs.push(dict);
+    }
+    let file_docs = Arc::new(file_docs);
+    let file_meta = Arc::new(file_meta);
+    let file_bodies = Arc::new(file_bodies);
 
     // The first iteration realizes against an empty introspector; subsequent
     // ones against the previous iteration's output wrapper. We keep every output
     // wrapper so `analyze` can replay each recorded introspection across the
     // whole history on non-convergence.
-    let empty = TwylaIntrospector {
-        inner: Arc::new(EmptyIntrospector),
-        assets: IdHashMap::new(),
-        documents: IdHashMap::new(),
-        file_docs: file_docs.clone(),
-        file_bodies: file_bodies.clone(),
-        inline_bodies: HashMap::new(),
-        ctx: ctx.clone(),
-    };
+    let empty_documents = IdHashMap::new();
+    let empty = TwylaIntrospector::new(
+        Arc::new(EmptyIntrospector),
+        IdHashMap::new(),
+        &empty_documents,
+        file_docs.clone(),
+        file_meta.clone(),
+        file_bodies.clone(),
+        ctx,
+    );
     let mut history: Vec<TwylaIntrospector> = Vec::new();
     // Cache wrapped inline document bodies by `(output, doc_hash)` so each
     // distinct discovered inline document (body + all metadata passed to
@@ -616,7 +680,12 @@ fn compile_bundle_loop(
         for warning in resolver.take_warnings() {
             sink.warn(warning);
         }
-        discovered?;
+        // Duplicate-output document conflicts are deferred until the
+        // fixed-point loop settles (or hits `MAX_ITERS`), matching
+        // `pass_inline_errors`: on an early pass two inline documents can
+        // transiently collide when their output paths derive from a pending
+        // asset URL or introspection value that diverges on the next pass.
+        let pass_doc_conflicts = discovered?;
 
         // Rebuild the engine after `subsink.introspections()`'s borrow ends, so
         // output-derivation closures can run against the same world/library and
@@ -636,24 +705,23 @@ fn compile_bundle_loop(
         // This iteration's output introspector: the fresh bundle introspector
         // wrapped with the *post-discovery* asset/document snapshot.
         let documents = resolver.documents_snapshot();
-        let inline_bodies = documents
-            .iter()
-            .map(|doc| (document_body_key(&doc.output), doc.body.clone()))
-            .collect();
-        let output = TwylaIntrospector {
-            inner: document.introspector.clone(),
-            assets: resolver.assets_snapshot(),
-            documents,
-            file_docs: file_docs.clone(),
-            file_bodies: file_bodies.clone(),
-            inline_bodies,
-            ctx: ctx.clone(),
-        };
+        let documents_settled = same_documents(&documents_in, &documents);
+        let output = TwylaIntrospector::new(
+            document.introspector.clone(),
+            resolver.assets_snapshot(),
+            &documents,
+            file_docs.clone(),
+            file_meta.clone(),
+            file_bodies.clone(),
+            ctx,
+        );
 
-        let documents_settled = same_documents(&documents_in, &output.documents);
         if documents_settled && constraint.validate(&output as &dyn Introspector) {
             for warning in pass_inline_warnings {
                 sink.warn(warning);
+            }
+            if !pass_doc_conflicts.is_empty() {
+                return Err(pass_doc_conflicts);
             }
             if !pass_inline_errors.is_empty() {
                 return Err(pass_inline_errors);
@@ -695,6 +763,9 @@ fn compile_bundle_loop(
             for warning in warnings {
                 sink.warn(warning);
             }
+            if !pass_doc_conflicts.is_empty() {
+                return Err(pass_doc_conflicts);
+            }
             if !pass_inline_errors.is_empty() {
                 return Err(pass_inline_errors);
             }
@@ -728,13 +799,15 @@ fn compile_bundle_loop(
         history.push(output);
     }
 
+    let iterations = history.len() + 1;
+
     // Promote delayed errors.
     let delayed = sink.delayed();
     if !delayed.is_empty() {
         return Err(delayed);
     }
 
-    Ok(document)
+    Ok((document, iterations))
 }
 
 /// Whether two document sets are equal, body for body.
@@ -781,7 +854,7 @@ fn discover_requests(
     introspections: &[Introspection],
     progress: &MultiProgress,
     pass: usize,
-) -> SourceResult<()> {
+) -> SourceResult<EcoVec<SourceDiagnostic>> {
     let asset_reqs: Vec<_> = introspections
         .iter()
         .filter_map(|i| i.downcast::<AssetReqIntrospect>())
@@ -795,23 +868,26 @@ fn discover_requests(
     resolver.prepare_pass(world, asset_reqs);
     // Every failing request is reported, not just the first: a failed
     // `asset.js` group fails each of its members, at each one's call site.
+    // Document duplicate-output conflicts are collected separately so the loop
+    // can defer them until introspection stabilizes (two inline documents
+    // deriving outputs from pending asset URLs transiently collide on Pass 1).
     let mut errors = EcoVec::new();
+    let mut doc_conflicts = EcoVec::new();
     for introspection in introspections {
-        let result = if let Some(req) = introspection.downcast::<AssetReqIntrospect>() {
+        if let Some(req) = introspection.downcast::<AssetReqIntrospect>() {
             let resolved = resolver.resolve_asset(world, &req.0);
             bar.inc(1);
-            resolved
-        } else if let Some(req) = introspection.downcast::<ResolvedDocumentIntrospect>() {
-            resolver.collect_document(&req.0)
-        } else {
-            Ok(())
-        };
-        if let Err(errs) = result {
-            errors.extend(errs);
+            if let Err(errs) = resolved {
+                errors.extend(errs);
+            }
+        } else if let Some(req) = introspection.downcast::<ResolvedDocumentIntrospect>()
+            && let Err(errs) = resolver.collect_document(&req.0)
+        {
+            doc_conflicts.extend(errs);
         }
     }
     if errors.is_empty() {
-        Ok(())
+        Ok(doc_conflicts)
     } else {
         Err(errors)
     }
@@ -1061,6 +1137,13 @@ fn metadata_styles(doc: &ResolvedDocument) -> Styles {
         TwylaDocument::output,
         DocumentOutput::Fixed(present_output(&doc.output).into()),
     );
+    // Internal normalized (no-leading-slash) output path for current-page
+    // introspection and relative child anchoring. Not bound in the global
+    // scope, so user `#set document(output: ..)` rules can never overwrite it.
+    styles.set(
+        TwylaCurrentDocument::output,
+        Some(EcoString::from(doc.output.as_str())),
+    );
     styles.set(TwylaDocument::title, doc.title.clone());
     styles.set(TwylaDocument::date, doc.date);
     styles.set(TwylaDocument::description, doc.description.clone());
@@ -1091,6 +1174,7 @@ fn deduplicate(mut diags: EcoVec<SourceDiagnostic>) -> EcoVec<SourceDiagnostic> 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::render::RenderWorld;
     use crate::resolver::Resolver;
     use twyla_core::project::TwylaContext;
@@ -1717,6 +1801,597 @@ mod tests {
         assert!(
             wrong_arg_type.contains("expected"),
             "unexpected error for integer argument:\n{wrong_arg_type}"
+        );
+    }
+
+    /// Compile a multi-file tempdir project with a minimal HTML root template
+    /// (`html.html(html.body(body))`) so `typst-html` does not inject its
+    /// synthetic `FootnoteContainer` (which queries `DocumentIntrospection`),
+    /// allowing exact assertion of Twyla's own fixed-point iteration counts.
+    fn compile_raw_project(files: &[(&str, &str)]) -> (CompiledBundle, crate::render::Outputs) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut has_template = false;
+        for (rel, body) in files {
+            if *rel == "templates/lib.typ" {
+                has_template = true;
+            }
+            let full = dir.path().join(rel);
+            if let Some(parent) = full.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(&full, body).unwrap();
+        }
+        if !has_template {
+            std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+            std::fs::write(
+                dir.path().join("templates/lib.typ"),
+                "#let template(body) = html.html(html.body(body))\n",
+            )
+            .unwrap();
+        }
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        let compiled = world
+            .compile_bundle_raw(&mut resolver)
+            .expect("compile_bundle_raw should succeed");
+
+        let mut render_resolver = Resolver::new(&world.ctx);
+        let outputs = world.compile_bundle(&mut render_resolver).unwrap();
+        (compiled, outputs)
+    }
+
+    /// Pass-1 fallback saves a full fixed-point iteration in the real-world
+    /// pagination pattern: a file page reads `document.body()` to emit an
+    /// inline page whose body uses an asset (`asset.raw(..).url()`) and reads
+    /// its own `document.body()` / `document.url()` / `document.source()`.
+    /// Because `document.body()` resolves on Pass 1 via `fallback_output`, the
+    /// inline page is discovered on Pass 1, its asset is discovered on Pass 2,
+    /// and the bundle converges in 3 iterations (instead of 4).
+    #[test]
+    fn document_body_pass_one_fallback_saves_iteration_with_inline_assets() {
+        let (compiled, outputs) = compile_raw_project(&[(
+            "content/main.typ",
+            concat!(
+                "Paginated source prose.\n",
+                "#context {\n",
+                "  let b = document.body()\n",
+                "  if b != none {\n",
+                "    let p = document(output: \"page-2.html\")[\n",
+                "      From parent: #plain-text(b).trim()\n",
+                "      #context [\n",
+                "        |ASSET:#asset.raw(\"hello\", extension: \"txt\").url()\n",
+                "        |SELF_URL:#document.url()\n",
+                "        |SELF_SRC:#document.source()\n",
+                "        |SELF_BODY:#if document.body() != none { plain-text(document.body()).trim() }\n",
+                "      ]\n",
+                "    ]\n",
+                "    [LINK:#p.url()|PARENT_URL:#document.url()|PARENT_SRC:#document.source()]\n",
+                "  }\n",
+                "}\n",
+            ),
+        )]);
+
+        assert_eq!(
+            compiled.iterations, 3,
+            "file page emitting inline doc with asset via document.body() should converge in 3 passes (was 4), took {}",
+            compiled.iterations
+        );
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains(
+                "LINK:https://example.com/page-2.html|PARENT_URL:https://example.com/|PARENT_SRC:/content/main.typ"
+            ),
+            "unexpected host HTML:\n{main}"
+        );
+        let page2 = doc_html(&outputs, "page-2.html");
+        assert!(
+            page2.contains("From parent: Paginated source prose."),
+            "inline page missing parent body text:\n{page2}"
+        );
+        assert!(
+            page2.contains("|SELF_URL:https://example.com/page-2.html")
+                && page2.contains("|SELF_SRC:/content/main.typ")
+                && page2.contains("|SELF_BODY:From parent: Paginated source prose."),
+            "inline page self metadata/body failed:\n{page2}"
+        );
+        assert!(
+            page2.contains("|ASSET:https://example.com/assets/") && !page2.contains("__twyla-asset-pending__"),
+            "inline page asset URL did not resolve:\n{page2}"
+        );
+    }
+
+    /// Explicitly relocated contexts (`counter(..).display(.., at: <other-page>)`)
+    /// replace the context's `Location` while keeping the caller's styles.
+    /// Checking `introspector.path(location)` before `fallback_output` ensures
+    /// `document.url()`, `document.source()`, and `document.body()` resolve to
+    /// the target page rather than the caller page.
+    #[test]
+    fn relocated_context_resolves_target_page_url_source_and_body() {
+        let (_, outputs) = compile_raw_project(&[
+            (
+                "content/other.typ",
+                concat!(
+                    "Other page prose.\n",
+                    "#metadata(\"marker\") <other-page>\n",
+                ),
+            ),
+            (
+                "content/main.typ",
+                concat!(
+                    "Main page prose.\n",
+                    "#context {\n",
+                    "  if query(<other-page>).len() > 0 {\n",
+                    "    counter(\"reloc\").display(\n",
+                    "      _ => {\n",
+                    "        let b = document.body()\n",
+                    "        [RELOC_URL:#document.url()|RELOC_SRC:#document.source()|RELOC_BODY:#if b != none { plain-text(b).trim() }]\n",
+                    "      },\n",
+                    "      at: <other-page>,\n",
+                    "    )\n",
+                    "  }\n",
+                    "  [|CALLER_URL:#document.url()|CALLER_SRC:#document.source()]\n",
+                    "}\n",
+                ),
+            ),
+        ]);
+
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains(
+                "RELOC_URL:https://example.com/other/|RELOC_SRC:/content/other.typ|RELOC_BODY:Other page prose."
+            ),
+            "relocated context did not resolve target page's url/source/body:\n{main}"
+        );
+        assert!(
+            main.contains("|CALLER_URL:https://example.com/|CALLER_SRC:/content/main.typ"),
+            "caller context after relocated display broke:\n{main}"
+        );
+    }
+
+    /// During `harvest_metadata`, `TwylaCurrentDocument::output` is unset so
+    /// `document.body()` returns `none`, `document.source()` returns `none`,
+    /// and `document.url()` returns the pending placeholder (identical to
+    /// before Pass-1 optimization).
+    #[test]
+    fn harvest_metadata_keeps_pending_current_document_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        std::fs::write(
+            dir.path().join("content/main.typ"),
+            concat!(
+                "#set document(title: \"Harvest Check\")\n",
+                "Harvest prose.\n",
+                "#context {\n",
+                "  let b = document.body()\n",
+                "  let u = document.url()\n",
+                "  let s = document.source()\n",
+                "  if b == none {\n",
+                "    assert.eq(u, \"/__twyla-doc-pending__\")\n",
+                "    assert.eq(s, none)\n",
+                "    [HARVEST_PENDING]\n",
+                "  } else {\n",
+                "    [RENDERED:#u|#s|#plain-text(b).trim()]\n",
+                "  }\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        let outputs = world.compile_bundle(&mut resolver).unwrap();
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("RENDERED:https://example.com/|/content/main.typ|Harvest prose."),
+            "unexpected main HTML:\n{main}"
+        );
+        assert!(
+            !main.contains("HARVEST_PENDING"),
+            "harvest branch leaked into rendered HTML:\n{main}"
+        );
+    }
+
+    /// `#set document(output: "custom.html")`, `#set document(output: (h, e, s) => ...)`,
+    /// and transcluding a cloned body containing `#set document(output: ...)`
+    /// must NOT clobber current-page `document.body()`, `document.url()`,
+    /// `document.source()`, or relative child anchoring.
+    #[test]
+    fn custom_and_derived_output_rules_do_not_clobber_current_document() {
+        // 1. Relative string `#set document(output: "custom.html")`.
+        let (_, outputs_fixed) = compile_raw_project(&[(
+            "content/blog/post.typ",
+            concat!(
+                "#set document(output: \"custom.html\")\n",
+                "Custom output prose.\n",
+                "#context [URL:#document.url()|SRC:#document.source()|BODY:#if document.body() != none { plain-text(document.body()).trim() }]\n",
+            ),
+        )]);
+        let custom = doc_html(&outputs_fixed, "blog/custom.html");
+        assert!(
+            custom.contains(
+                "URL:https://example.com/blog/custom.html|SRC:/content/blog/post.typ|BODY:Custom output prose."
+            ),
+            "fixed relative output broke current-page introspection:\n{custom}"
+        );
+
+        // 2. Callback `#set document(output: (h, e, s) => ...)`.
+        let (_, outputs_cb) = compile_raw_project(&[(
+            "content/blog/derived.typ",
+            concat!(
+                "#set document(output: (h, e, s) => \"/gen/\" + s + \"-\" + h.slice(0, 8) + \".\" + e)\n",
+                "Derived output prose.\n",
+                "#context [URL:#document.url()|SRC:#document.source()|BODY:#if document.body() != none { plain-text(document.body()).trim() }]\n",
+            ),
+        )]);
+        let derived = outputs_cb
+            .docs()
+            .find(|d| d.output_path.starts_with("gen/derived-"))
+            .expect("derived output page");
+        assert!(
+            derived.html.contains(&format!(
+                "URL:https://example.com/{}|SRC:/content/blog/derived.typ|BODY:Derived output prose.",
+                derived.output_path
+            )),
+            "derived output callback broke current-page introspection:\n{}",
+            derived.html
+        );
+
+        // 3. Relative inline child on a page with a derived output callback anchors properly,
+        //    and transcluding a cloned body that contains `#set document(output: ...)`
+        //    does not clobber the enclosing page's current-document identity.
+        let (_, outputs_clone) = compile_raw_project(&[
+            (
+                "content/other.typ",
+                concat!(
+                    "#set document(output: \"renamed.html\")\n",
+                    "Other prose.\n",
+                    "#context [INSIDE:#document.url()|#document.source()]\n",
+                ),
+            ),
+            (
+                "content/main.typ",
+                concat!(
+                    "Main prose.\n",
+                    "#context {\n",
+                    "  let b = document.body(\"/renamed.html\")\n",
+                    "  b\n",
+                    "  [AFTER:#document.url()|#document.source()|#if document.body() != none { plain-text(document.body()).trim() }]\n",
+                    "}\n",
+                ),
+            ),
+            (
+                "content/blog/parent.typ",
+                concat!(
+                    "#set document(output: (h, e, s) => \"/cbdir/\" + s + \".\" + e)\n",
+                    "#document(output: \"child.html\")[Anchored child]\n",
+                ),
+            ),
+        ]);
+        let main = doc_html(&outputs_clone, "index.html");
+        assert!(
+            main.contains("INSIDE:https://example.com/|/content/main.typ"),
+            "cloned body with #set document(output: ...) clobbered current page:\n{main}"
+        );
+        assert!(
+            main.contains("AFTER:https://example.com/|/content/main.typ|Main prose."),
+            "after cloned body, current page introspection broke:\n{main}"
+        );
+        let renamed = doc_html(&outputs_clone, "renamed.html");
+        assert!(
+            renamed.contains("INSIDE:https://example.com/renamed.html|/content/other.typ"),
+            "renamed page itself failed current-page introspection:\n{renamed}"
+        );
+        assert!(
+            doc_html(&outputs_clone, "cbdir/child.html").contains("Anchored child"),
+            "relative inline child did not anchor under callback-derived parent output"
+        );
+    }
+
+    /// `TwylaIntrospector` serves per-document metadata via `document_meta_key`
+    /// without touching `DOCUMENTS_LIST_KEY`, resolves Pass-1 fallback values
+    /// when `inner` is `EmptyIntrospector`, isolates comemo constraints from
+    /// unrelated pages, preserves file-over-inline precedence, and caches the
+    /// `DOCUMENTS_LIST_KEY` array in its `OnceLock`.
+    #[test]
+    fn introspector_per_document_meta_isolation_and_list_caching() {
+        use typst::introspection::Introspect as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        std::fs::write(dir.path().join("content/main.typ"), "hi").unwrap();
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+
+        let make_doc = |output: &str, title: &str| ResolvedDocument {
+            output: output.to_string(),
+            title: Some(typst::text::TextElem::packed(title)),
+            date: None,
+            description: None,
+            kind: EcoString::from("page"),
+            extra: Value::None,
+            draft: false,
+            redirect: None,
+            redirect_status: RedirectStatus(302),
+            body: typst::text::TextElem::packed(format!("body-{title}")),
+            source: None,
+            span: DeclSpan(Span::detached()),
+        };
+
+        let build_intro = |file_list: &[ResolvedDocument], inline_list: &[ResolvedDocument]| {
+            let mut file_docs = Vec::new();
+            let mut file_meta = HashMap::new();
+            let mut file_bodies = HashMap::new();
+            for doc in file_list {
+                let dict = doc.to_dict(&ctx).into_value();
+                file_meta
+                    .entry(document_meta_key(&doc.output))
+                    .or_insert_with(|| dict.clone());
+                file_bodies
+                    .entry(document_body_key(&doc.output))
+                    .or_insert_with(|| doc.body.clone());
+                file_docs.push(dict);
+            }
+            let mut inline_map = IdHashMap::new();
+            for doc in inline_list {
+                inline_map.insert_overwrite(Arc::new(doc.clone()));
+            }
+            TwylaIntrospector::new(
+                Arc::new(EmptyIntrospector),
+                IdHashMap::new(),
+                &inline_map,
+                Arc::new(file_docs),
+                Arc::new(file_meta),
+                Arc::new(file_bodies),
+                &ctx,
+            )
+        };
+
+        let inline_a = make_doc("inline-a.html", "IA1");
+        let intro_v1 = build_intro(
+            &[
+                make_doc("page-a/index.html", "A1"),
+                make_doc("page-b/index.html", "B1"),
+            ],
+            std::slice::from_ref(&inline_a),
+        );
+        // Unrelated file page changed + new inline page added; `page-a` and `inline-a` unchanged.
+        let intro_v2 = build_intro(
+            &[
+                make_doc("page-a/index.html", "A1"),
+                make_doc("page-b/index.html", "B2"),
+            ],
+            &[inline_a.clone(), make_doc("inline-b.html", "IB1")],
+        );
+        // `page-a` and `inline-a` themselves changed.
+        let intro_v3 = build_intro(
+            &[
+                make_doc("page-a/index.html", "A2"),
+                make_doc("page-b/index.html", "B1"),
+            ],
+            &[make_doc("inline-a.html", "IA2")],
+        );
+
+        let library = world.library();
+        let traced = Traced::default();
+        let mut sink = Sink::new();
+        let empty = EmptyIntrospector;
+        let mut engine = Engine {
+            library,
+            world: (&world as &dyn World).track(),
+            introspector: Protected::new(empty.track()),
+            traced: traced.track(),
+            sink: sink.track_mut(),
+            route: Route::default(),
+        };
+        let loc = Locator::root()
+            .split()
+            .next_location(&mut engine, 1, Span::detached());
+
+        // 1. Pass-1 fallback (`inner = EmptyIntrospector`): `DocumentAtIntrospect`
+        //    and `DocumentBodyAtIntrospect` return real values immediately and
+        //    depend only on `document_meta_key` / `document_body_key` (not `DOCUMENTS_LIST_KEY`).
+        let constraint_file = comemo::Constraint::new();
+        let dict_a = DocumentAtIntrospect {
+            location: loc,
+            fallback_output: Some("page-a/index.html".into()),
+        }
+        .introspect(
+            &mut engine,
+            (&intro_v1 as &dyn Introspector).track_with(&constraint_file),
+        );
+        assert_eq!(
+            dict_a.get("url").unwrap(),
+            &Value::Str(Str::from("https://example.com/page-a/"))
+        );
+        let body_a = DocumentBodyAtIntrospect {
+            location: loc,
+            fallback_output: Some("page-a/index.html".into()),
+        }
+        .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track());
+        assert_eq!(body_a, Some(typst::text::TextElem::packed("body-A1")));
+        // Without `fallback_output` (harvest_metadata), both stay pending/none.
+        assert!(
+            DocumentAtIntrospect {
+                location: loc,
+                fallback_output: None,
+            }
+            .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track())
+            .is_empty()
+        );
+        assert!(
+            DocumentBodyAtIntrospect {
+                location: loc,
+                fallback_output: None,
+            }
+            .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track())
+            .is_none()
+        );
+        assert!(
+            intro_v1.documents_list.get().is_none(),
+            "DocumentAtIntrospect should not initialize DOCUMENTS_LIST_KEY"
+        );
+        assert!(
+            constraint_file.validate(&intro_v2 as &dyn Introspector),
+            "changing unrelated pages should not invalidate DocumentAtIntrospect"
+        );
+        assert!(
+            !constraint_file.validate(&intro_v3 as &dyn Introspector),
+            "changing the target page should invalidate DocumentAtIntrospect"
+        );
+
+        // 2. `ResolvedDocumentIntrospect` depends only on `document_meta_key("inline-a.html")`.
+        let constraint_inline = comemo::Constraint::new();
+        let dict_ia = ResolvedDocumentIntrospect(inline_a.clone()).introspect(
+            &mut engine,
+            (&intro_v1 as &dyn Introspector).track_with(&constraint_inline),
+        );
+        assert_eq!(
+            dict_ia.get("url").unwrap(),
+            &Value::Str(Str::from("https://example.com/inline-a.html"))
+        );
+        assert!(
+            intro_v1.documents_list.get().is_none(),
+            "ResolvedDocumentIntrospect should not initialize DOCUMENTS_LIST_KEY"
+        );
+        assert!(
+            constraint_inline.validate(&intro_v2 as &dyn Introspector),
+            "changing unrelated pages should not invalidate ResolvedDocumentIntrospect"
+        );
+        assert!(
+            !constraint_inline.validate(&intro_v3 as &dyn Introspector),
+            "changing the target inline page should invalidate ResolvedDocumentIntrospect"
+        );
+
+        // 3. File pages take precedence over inline pages on key collision.
+        let intro_prec = build_intro(
+            &[make_doc("same.html", "FromFile")],
+            &[make_doc("same.html", "FromInline")],
+        );
+        let Some(Value::Dict(prec_dict)) = intro_prec.value(document_meta_key("same.html")) else {
+            panic!("expected dict from file_meta");
+        };
+        assert_eq!(
+            prec_dict.get("title").unwrap(),
+            &Value::Content(typst::text::TextElem::packed("FromFile"))
+        );
+
+        // 4. `DOCUMENTS_LIST_KEY` caches the built array in `OnceLock` and invalidates on list changes.
+        let constraint_list = comemo::Constraint::new();
+        let list_a = DocumentsArrayIntrospect.introspect(
+            &mut engine,
+            (&intro_v1 as &dyn Introspector).track_with(&constraint_list),
+        );
+        assert!(intro_v1.documents_list.get().is_some());
+        let Some(Value::Array(list_b)) = intro_v1.value(DOCUMENTS_LIST_KEY) else {
+            panic!("expected cached Value::Array");
+        };
+        assert_eq!(list_a.len(), 3);
+        assert!(
+            std::ptr::eq(list_a.as_slice().as_ptr(), list_b.as_slice().as_ptr()),
+            "DOCUMENTS_LIST_KEY should share the cached Array buffer across calls"
+        );
+        assert!(
+            !constraint_list.validate(&intro_v2 as &dyn Introspector),
+            "documents() constraint must invalidate when any page changes"
+        );
+    }
+
+    /// Inline document discovery convergence, duplicate output conflict error,
+    /// and `documents()` ordering/contents remain intact.
+    #[test]
+    fn inline_convergence_duplicate_conflict_and_documents_ordering() {
+        let (compiled, outputs) = compile_raw_project(&[
+            ("content/a.typ", "#set document(title: \"Page A\")\nA"),
+            (
+                "content/main.typ",
+                concat!(
+                    "#set document(title: \"Home\")\n",
+                    "#document(output: \"extra.html\", title: \"Extra\")[Extra body]\n",
+                    "#context [\n",
+                    "  LIST:#for d in documents() [#(d.output + \":\" + plain-text(d.title) + \";\")]\n",
+                    "]\n",
+                ),
+            ),
+        ]);
+        assert_eq!(compiled.iterations, 2);
+        let main = doc_html(&outputs, "index.html");
+        // File pages appear before discovered inline documents.
+        let idx_a = main.find("/a/index.html:Page A;").expect("Page A in documents()");
+        let idx_home = main.find("/index.html:Home;").expect("Home in documents()");
+        let idx_extra = main.find("/extra.html:Extra;").expect("Extra in documents()");
+        assert!(
+            idx_a < idx_extra && idx_home < idx_extra,
+            "file pages should precede inline documents in documents():\n{main}"
+        );
+
+        let conflict = compile_main_err(concat!(
+            "#document(output: \"dup.html\")[First]\n",
+            "#document(output: \"dup.html\")[Second]\n",
+        ));
+        assert!(
+            conflict.contains("two different documents target the output `dup.html`"),
+            "unexpected duplicate conflict diagnostic:\n{conflict}"
+        );
+    }
+
+    /// Transient duplicate-output conflicts on Pass 1 (e.g. two inline pages
+    /// emitted when `document.body() != none` whose output names derive from
+    /// two distinct pending asset URLs) must be deferred until introspection
+    /// stabilizes so the next pass resolves both to distinct paths cleanly.
+    #[test]
+    fn transient_output_conflict_from_pending_asset_urls_converges() {
+        let (_, outputs) = compile_raw_project(&[(
+            "content/main.typ",
+            concat!(
+                "Host prose.\n",
+                "#context {\n",
+                "  let u1 = asset.raw(\"alpha\", extension: \"txt\").url()\n",
+                "  let u2 = asset.raw(\"beta\", extension: \"txt\").url()\n",
+                "  let b = document.body()\n",
+                "  if b != none {\n",
+                "    let stem = u => u.split(\"/\").last().trim(\".txt\")\n",
+                "    let d1 = document(output: \"derived/\" + stem(u1) + \".html\")[Page One: #u1]\n",
+                "    let d2 = document(output: \"derived/\" + stem(u2) + \".html\")[Page Two: #u2]\n",
+                "    [D1:#d1.url()|D2:#d2.url()]\n",
+                "  }\n",
+                "}\n",
+            ),
+        )]);
+
+        let derived_docs: Vec<_> = outputs
+            .docs()
+            .filter(|d| d.output_path.starts_with("derived/"))
+            .collect();
+        assert_eq!(
+            derived_docs.len(),
+            2,
+            "expected 2 distinct derived inline pages, got: {derived_docs:#?}"
+        );
+        assert!(
+            derived_docs.iter().any(|d| d.html.contains("Page One:")),
+            "missing Page One in derived docs"
+        );
+        assert!(
+            derived_docs.iter().any(|d| d.html.contains("Page Two:")),
+            "missing Page Two in derived docs"
+        );
+        for d in &derived_docs {
+            assert!(
+                !d.output_path.contains("__twyla-asset-pending__")
+                    && !d.html.contains("__twyla-asset-pending__"),
+                "pending placeholder leaked into derived doc {}:\n{}",
+                d.output_path,
+                d.html
+            );
+        }
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("D1:https://example.com/derived/")
+                && main.contains("|D2:https://example.com/derived/")
+                && !main.contains("__twyla-asset-pending__")
+                && !main.contains("__twyla-doc-pending__"),
+            "host links did not converge cleanly:\n{main}"
         );
     }
 }
