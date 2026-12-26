@@ -3,7 +3,7 @@
 use std::hash::{Hash, Hasher};
 
 use comemo::{Track, Tracked};
-use ecow::{EcoString, eco_vec};
+use ecow::{EcoString, eco_format, eco_vec};
 use iddqd::IdHashItem;
 use sha2::{Digest, Sha256};
 use typst::diag::{At as _, SourceDiagnostic, SourceResult};
@@ -362,13 +362,14 @@ impl TwylaDocument {
     fn url(
         engine: &mut Engine,
         context: Tracked<Context>,
+        span: Span,
         /// The document instance on a method call (`doc.url()`), omitted for
         /// `document.url()`.
         #[default]
         this: Option<Content>,
     ) -> SourceResult<Str> {
-        let styles = context.styles().at(Span::detached())?;
-        let meta = lookup_meta(engine, context, styles, this)?;
+        let styles = context.styles().at(span)?;
+        let meta = lookup_meta(engine, context, styles, span, this)?;
         match meta.get("url") {
             Ok(Value::Str(url)) => Ok(url.clone()),
             _ => Ok(Str::from(DOC_PENDING)),
@@ -394,24 +395,158 @@ impl TwylaDocument {
     fn source(
         engine: &mut Engine,
         context: Tracked<Context>,
+        span: Span,
         /// The document instance on a method call (`doc.source()`), omitted
         /// for `document.source()`.
         #[default]
         this: Option<Content>,
     ) -> SourceResult<Option<Str>> {
-        let styles = context.styles().at(Span::detached())?;
-        let meta = lookup_meta(engine, context, styles, this)?;
+        let styles = context.styles().at(span)?;
+        let meta = lookup_meta(engine, context, styles, span, this)?;
         match meta.get("source") {
             Ok(Value::Str(source)) => Ok(Some(source.clone())),
             _ => Ok(None),
         }
     }
+
+    /// Returns a page's raw evaluated Typst `content` body, or `none` if no
+    /// matching page exists.
+    ///
+    /// Page bodies are intentionally omitted from #link(<documents>)[`documents()`]
+    /// so listing pages are not invalidated when an unrelated page's prose
+    /// changes. Call `document.body(..)` inside `#context` when you actually
+    /// need a page's content (for example to compute word counts, extract
+    /// excerpts with #link(<plain-text>)[`plain-text()`], or transclude content).
+    ///
+    /// Supports four call forms, all requiring `#context`:
+    ///
+    /// - `document.body()`: the _current_ page's body.
+    /// - `document.body(dict)`: looks up the body for a #link(<documents>)[`documents()`]
+    ///   dictionary (via its `output` path). If `dict` already contains a `body`
+    ///   key, that value is returned directly (`content` or `none`), allowing
+    ///   per-entry overrides or opt-outs such as `(..doc, body: none)`.
+    /// - `document.body(path)`: looks up a page by its bundle output path
+    ///   (leading `/` optional, e.g. `"/blog/post/index.html"`), returning
+    ///   `none` if no page has that output.
+    /// - `doc.body()` (or `document.body(doc)` on an inline `document(..)[..]`):
+    ///   returns that inline page's body and registers the inline document for
+    ///   emission (matching `.url()` and `.source()`).
+    ///
+    /// Note that transcluding another routed page's body directly into HTML
+    /// content can produce duplicate `<label>` errors if that page defines
+    /// labels; prefer inspecting it (e.g. with #link(<plain-text>)[`plain-text()`])
+    /// when you only need derived text.
+    ///
+    /// ```example
+    /// #context {
+    ///   for post in documents().filter(d => d.kind == "post") {
+    ///     let body = document.body(post)
+    ///     if body != none {
+    ///       let words = plain-text(body).split().len()
+    ///       [#post.title (#words words)]
+    ///     }
+    ///   }
+    /// }
+    /// ```
+    #[func(contextual, name = "body")]
+    fn get_body(
+        engine: &mut Engine,
+        context: Tracked<Context>,
+        span: Span,
+        /// Which page's body to retrieve: omitted (`none`) for the current
+        /// page, a `documents()` dictionary, a bundle output path (`str`), or
+        /// an inline `document(..)[..]` element (also passed implicitly by
+        /// `doc.body()`).
+        #[default]
+        target: Option<DocumentBodyTarget>,
+    ) -> SourceResult<Option<Content>> {
+        let styles = context.styles().at(span)?;
+        match target {
+            None => {
+                let location = context.location().at(span)?;
+                let fallback_output = styles.get_cloned(TwylaCurrentDocument::output);
+                Ok(engine.introspect(DocumentBodyAtIntrospect {
+                    location,
+                    fallback_output,
+                }))
+            }
+            Some(DocumentBodyTarget::Dict(dict)) => {
+                if let Ok(val) = dict.get("body") {
+                    return match val {
+                        Value::None => Ok(None),
+                        Value::Content(content) => Ok(Some(content.clone())),
+                        other => Err(eco_vec![SourceDiagnostic::error(
+                            span,
+                            eco_format!(
+                                "expected `body` in document dictionary to be content or none, found {}",
+                                other.ty()
+                            ),
+                        )]),
+                    };
+                }
+                match dict.get("output") {
+                    Ok(Value::Str(output)) => {
+                        let key = output.trim_start_matches('/').to_string();
+                        Ok(engine.introspect(DocumentBodyIntrospect(key)))
+                    }
+                    Ok(other) => Err(eco_vec![SourceDiagnostic::error(
+                        span,
+                        eco_format!(
+                            "expected `output` in document dictionary to be a string, found {}",
+                            other.ty()
+                        ),
+                    )]),
+                    Err(_) => Err(eco_vec![SourceDiagnostic::error(
+                        span,
+                        "expected a document dictionary with a `body` or `output` key",
+                    )]),
+                }
+            }
+            Some(DocumentBodyTarget::Path(path)) => {
+                let key = path.trim_start_matches('/').to_string();
+                Ok(engine.introspect(DocumentBodyIntrospect(key)))
+            }
+            Some(DocumentBodyTarget::Elem(content)) => {
+                let Some(elem) = content.to_packed::<TwylaDocument>() else {
+                    return Err(eco_vec![SourceDiagnostic::error(
+                        span,
+                        "expected a `document(..)` element, a document dictionary, or an output path",
+                    )]);
+                };
+                let doc = request(engine, styles, elem)?;
+                let body = doc.body.clone();
+                engine.introspect(ResolvedDocumentIntrospect(doc));
+                Ok(Some(body))
+            }
+        }
+    }
+}
+
+/// Target accepted by [`TwylaDocument::body`].
+#[derive(Debug, Clone)]
+pub enum DocumentBodyTarget {
+    Dict(Dict),
+    Path(Str),
+    Elem(Content),
+}
+
+cast! {
+    DocumentBodyTarget,
+    self => match self {
+        Self::Dict(v) => v.into_value(),
+        Self::Path(v) => v.into_value(),
+        Self::Elem(v) => v.into_value(),
+    },
+    v: Dict => Self::Dict(v),
+    v: Str => Self::Path(v),
+    v: Content => Self::Elem(v),
 }
 
 fn lookup_meta(
     engine: &mut Engine,
     context: Tracked<Context>,
     styles: StyleChain,
+    span: Span,
     this: Option<Content>,
 ) -> SourceResult<Dict> {
     Ok(match this {
@@ -424,7 +559,14 @@ fn lookup_meta(
             engine.introspect(ResolvedDocumentIntrospect(doc))
         }
         // Static: the current page's metadata row.
-        None => engine.introspect(DocumentAtIntrospect(context.location().unwrap())),
+        None => {
+            let location = context.location().at(span)?;
+            let fallback_output = styles.get_cloned(TwylaCurrentDocument::output);
+            engine.introspect(DocumentAtIntrospect {
+                location,
+                fallback_output,
+            })
+        }
     })
 }
 
@@ -464,15 +606,13 @@ pub fn request(
         DocumentOutput::Derive(func) => derive_output(engine, elem.span(), &func, &doc, "")?,
     };
     // A *relative* `output:` resolves against the enclosing page's output
-    // *directory* — the parent output (carried on the chain by the loop) minus
-    // its filename. An absolute (`/`-prefixed) output ignores the anchor. The
-    // anchor is absent only during the discarded metadata-harvest pass, where a
-    // relative output yields `Ok(None)`; we keep `raw` there and the main loop
-    // re-resolves it once the parent output is on the chain.
-    let parent = match styles.get_cloned(TwylaDocument::output) {
-        DocumentOutput::Fixed(path) => Some(path),
-        DocumentOutput::Auto | DocumentOutput::Derive(_) => None,
-    };
+    // *directory* — the parent output (carried on the chain by `metadata_styles`
+    // via `TwylaCurrentDocument`) minus its filename. An absolute (`/`-prefixed)
+    // output ignores the anchor. The anchor is absent only during the discarded
+    // metadata-harvest pass, where a relative output yields `Ok(None)`; we keep
+    // `raw` there and the main loop re-resolves it once the parent output is on
+    // the chain.
+    let parent = styles.get_cloned(TwylaCurrentDocument::output);
     let anchor = parent.as_deref().map(parent_dir);
     let output = match TwylaContext::resolve_output(anchor, raw.as_str()) {
         Ok(Some(out)) => out,
@@ -531,15 +671,15 @@ fn parent_dir(output: &str) -> &str {
 /// would signal that injection regressed.
 const DOC_PENDING: &str = "/__twyla-doc-pending__";
 
-/// Internal host carrying the site `base_url` on the style chain, injected by
-/// [`crate::compile`] each iteration. Not user-constructible, not bound in the
-/// global scope (mirrors [`TwylaDocumentList`]).
+/// Internal host carrying the current page's resolved bundle output path
+/// (normalized, no leading slash) on the style chain, injected by
+/// [`crate::compile`] via `metadata_styles`. Not user-constructible and not
+/// bound in the global scope, so user `#set document(output: ..)` rules can
+/// never overwrite it, and during `harvest_metadata` it remains `None`.
 #[elem]
-pub struct TwylaSite {
-    /// The `base_url` as a [`Value::Str`], or [`Value::None`] for a relative
-    /// build.
-    #[default(Value::None)]
-    pub base_url: Value,
+pub struct TwylaCurrentDocument {
+    /// Normalized (no-leading-slash) bundle output path of the current page.
+    pub output: Option<EcoString>,
 }
 
 pub const RENDER_INTROSPECTION: ShowFn<TwylaDocument> = |elem, engine, styles| {
@@ -576,6 +716,80 @@ pub(crate) fn derive_output(
 
 pub const DOCUMENTS_LIST_KEY: u128 = 0xdb18a2675fe9365ff4f5e2734237ff5c;
 
+/// Introspector value key for a single page's `documents()` metadata
+/// dictionary, keyed by its normalized (no-leading-slash) bundle output path.
+pub fn document_meta_key(output: &str) -> u128 {
+    typst_utils::hash128(&("__twyla_doc_meta__", output.trim_start_matches('/')))
+}
+
+/// Introspector value key for a single page's raw evaluated `Content` body,
+/// keyed by its normalized (no-leading-slash) bundle output path.
+pub fn document_body_key(output: &str) -> u128 {
+    typst_utils::hash128(&("__twyla_doc_body__", output.trim_start_matches('/')))
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct DocumentBodyIntrospect(pub String);
+
+impl Introspect for DocumentBodyIntrospect {
+    type Output = Option<Content>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        match introspector.value(document_body_key(&self.0)) {
+            Some(Value::Content(content)) => Some(content),
+            _ => None,
+        }
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "page body did not stabilize").with_hint(
+            eco_format!(
+                "`document.body(\"/{}\")` resolves differently each pass",
+                self.0.trim_start_matches('/')
+            ),
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct DocumentBodyAtIntrospect {
+    pub location: Location,
+    /// Enclosing page's normalized output path (from
+    /// [`TwylaCurrentDocument::output`]), used on the first pass when
+    /// `introspector.path(location)` is not yet populated. Checking
+    /// `introspector.path(location)` first preserves explicitly relocated
+    /// contexts (e.g. `counter.display(..., at: <other-page>)`).
+    pub fallback_output: Option<EcoString>,
+}
+
+impl Introspect for DocumentBodyAtIntrospect {
+    type Output = Option<Content>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        let output = introspector
+            .path(self.location)
+            .map(|p| p.get_without_slash())
+            .or(self.fallback_output.as_deref())?;
+        match introspector.value(document_body_key(output)) {
+            Some(Value::Content(content)) => Some(content),
+            _ => None,
+        }
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "this page's body did not stabilize")
+            .with_hint("`document.body()` for the current page resolves differently each pass")
+    }
+}
+
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub struct ResolvedDocumentIntrospect(pub ResolvedDocument);
 
@@ -587,21 +801,10 @@ impl Introspect for ResolvedDocumentIntrospect {
         _engine: &mut Engine,
         introspector: Tracked<dyn Introspector + '_>,
     ) -> Self::Output {
-        let Some(Value::Array(array)) = introspector.value(DOCUMENTS_LIST_KEY) else {
-            return Dict::new();
-        };
-        for doc in array {
-            let Value::Dict(doc) = doc else { continue };
-            let Ok(Value::Str(output)) = doc.get("output") else {
-                continue;
-            };
-            // The dict's `output` is shown root-absolute; compare in the
-            // no-slash internal form against the stored `ResolvedDocument.output`.
-            if output.trim_start_matches('/') == self.0.output {
-                return doc.clone();
-            }
+        match introspector.value(document_meta_key(&self.0.output)) {
+            Some(Value::Dict(doc)) => doc,
+            _ => Dict::new(),
         }
-        Dict::new()
     }
 
     fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
@@ -611,7 +814,15 @@ impl Introspect for ResolvedDocumentIntrospect {
 }
 
 #[derive(Clone, PartialEq, Hash, Debug)]
-pub struct DocumentAtIntrospect(pub Location);
+pub struct DocumentAtIntrospect {
+    pub location: Location,
+    /// Enclosing page's normalized output path (from
+    /// [`TwylaCurrentDocument::output`]), used on the first pass when
+    /// `introspector.path(location)` is not yet populated. Checking
+    /// `introspector.path(location)` first preserves explicitly relocated
+    /// contexts (e.g. `counter.display(..., at: <other-page>)`).
+    pub fallback_output: Option<EcoString>,
+}
 
 impl Introspect for DocumentAtIntrospect {
     type Output = Dict;
@@ -621,26 +832,17 @@ impl Introspect for DocumentAtIntrospect {
         _engine: &mut Engine,
         introspector: Tracked<dyn Introspector + '_>,
     ) -> Self::Output {
-        let Some(path) = introspector.path(self.0) else {
+        let Some(output) = introspector
+            .path(self.location)
+            .map(|p| p.get_without_slash())
+            .or(self.fallback_output.as_deref())
+        else {
             return Dict::new();
         };
-        // Compare against the documents listing in the no-leading-slash key
-        // form. The bundle path is already no-slash; the dict's `output` is
-        // shown root-absolute, so strip its leading slash before comparing.
-        let at_output = path.get_without_slash();
-        let Some(Value::Array(array)) = introspector.value(DOCUMENTS_LIST_KEY) else {
-            return Dict::new();
-        };
-        for doc in array {
-            let Value::Dict(doc) = doc else { continue };
-            let Ok(Value::Str(doc_output)) = doc.get("output") else {
-                continue;
-            };
-            if doc_output.trim_start_matches('/') == at_output {
-                return doc.clone();
-            }
+        match introspector.value(document_meta_key(output)) {
+            Some(Value::Dict(doc)) => doc,
+            _ => Dict::new(),
         }
-        Dict::new()
     }
 
     fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {

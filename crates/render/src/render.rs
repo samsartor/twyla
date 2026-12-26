@@ -407,6 +407,46 @@ impl RenderWorld {
         self.compile_bundle_with(&self.ctx.scan_content(), resolver)
     }
 
+    #[cfg(test)]
+    pub(crate) fn compile_bundle_raw(
+        &self,
+        resolver: &mut Resolver,
+    ) -> Result<CompiledBundle, RenderError> {
+        let scan = self.ctx.scan_content();
+        if let Some(err) = &scan.error {
+            return Err(setup_err(err.clone()));
+        }
+        let template_module = self.evaluate_template()?;
+        let content_world = ContentWorld {
+            world: self,
+            library: self.content_library(&template_module),
+        };
+        let fileids: Vec<_> = scan
+            .pages
+            .iter()
+            .map(|path| {
+                FileId::new(RootedPath::new(
+                    VirtualRoot::Project,
+                    VirtualPath::virtualize(&self.ctx.root, path)
+                        .expect("all paths should be within the root"),
+                ))
+            })
+            .collect();
+        let Warned { output, .. } = crate::compile::compile_bundle(
+            &self.ctx,
+            &content_world,
+            &template_module,
+            &fileids,
+            resolver,
+            &self.progress,
+        );
+        let diag_world = DiagWorld {
+            world: self,
+            sources: resolver.diag_sources(),
+        };
+        output.map_err(|errors| compile_err(&diag_world, &errors))
+    }
+
     /// [`compile_bundle`](Self::compile_bundle) against a [`ContentScan`] the
     /// caller already took. The dev server scans once and uses the same scan
     /// for this compile and for its watch set, so a page created mid-compile
@@ -464,6 +504,8 @@ impl RenderWorld {
             pages,
             assets,
             companions,
+            #[cfg(test)]
+            iterations: _,
         } = output.map_err(|errors| compile_err(&diag_world, &errors))?;
 
         let mut all = IdHashMap::new();
