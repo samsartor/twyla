@@ -31,8 +31,9 @@ use twyla_core::project::{TwylaContext, present_output};
 
 use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
 use crate::document::{
-    DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentOutput, DocumentsArrayIntrospect,
-    ResolvedDocument, ResolvedDocumentIntrospect, TwylaDocument, derive_output,
+    DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentBodyAtIntrospect,
+    DocumentBodyIntrospect, DocumentOutput, DocumentsArrayIntrospect, ResolvedDocument,
+    ResolvedDocumentIntrospect, TwylaDocument, derive_output, document_body_key,
 };
 use crate::progress;
 use crate::redirect::{Redirect, RedirectStatus};
@@ -331,6 +332,12 @@ pub struct TwylaIntrospector {
     /// Constant across the whole compile (derived from the eval'd files), so
     /// shared by `Arc`; the discovered inline documents are appended.
     file_docs: Arc<Vec<Value>>,
+    /// Raw evaluated bodies of file pages, keyed by `document_body_key(&doc.output)`.
+    /// Constant across the whole compile, so shared by `Arc`.
+    file_bodies: Arc<HashMap<u128, Content>>,
+    /// Raw evaluated bodies of discovered inline pages, keyed by
+    /// `document_body_key(&doc.output)` for O(1) `value()` lookups.
+    inline_bodies: HashMap<u128, Content>,
     /// For deriving each discovered document's `url` in the listing.
     ctx: TwylaContext,
 }
@@ -416,12 +423,19 @@ impl Introspector for TwylaIntrospector {
     }
 
     /// Twyla's extension: answer the documents-listing key with the current
-    /// `documents()` array, and any asset-spec-hash key with the resolved asset
+    /// `documents()` array, per-document body keys with each page's raw
+    /// evaluated `Content`, and any asset-spec-hash key with the resolved asset
     /// (as a `Value::Dyn`, downcast back by [`AssetReqIntrospect`]). Everything
     /// else falls through to the bundle introspector.
     fn value(&self, key: u128) -> Option<Value> {
         if key == DOCUMENTS_LIST_KEY {
             return Some(self.documents_value());
+        }
+        if let Some(body) = self.file_bodies.get(&key) {
+            return Some(Value::Content(body.clone()));
+        }
+        if let Some(body) = self.inline_bodies.get(&key) {
+            return Some(Value::Content(body.clone()));
         }
         // Keyed by `hash_spec(spec)`, not the spec itself, so this is a scan
         // rather than a map lookup — the asset set is small.
@@ -466,12 +480,19 @@ fn compile_bundle_loop(
         .collect();
     let styles = base.chain(&combined);
 
-    // The file-page rows of `documents()` are constant across the compile;
-    // build them once and share into every introspector wrapper.
+    // The file-page rows of `documents()` and their raw bodies are constant
+    // across the compile; build them once and share into every introspector
+    // wrapper.
     let file_docs: Arc<Vec<Value>> = Arc::new(
         files
             .iter()
             .map(|file| file.doc.to_dict(ctx).into_value())
+            .collect(),
+    );
+    let file_bodies: Arc<HashMap<u128, Content>> = Arc::new(
+        files
+            .iter()
+            .map(|file| (document_body_key(&file.doc.output), file.doc.body.clone()))
             .collect(),
     );
 
@@ -484,6 +505,8 @@ fn compile_bundle_loop(
         assets: IdHashMap::new(),
         documents: IdHashMap::new(),
         file_docs: file_docs.clone(),
+        file_bodies: file_bodies.clone(),
+        inline_bodies: HashMap::new(),
         ctx: ctx.clone(),
     };
     let mut history: Vec<TwylaIntrospector> = Vec::new();
@@ -612,11 +635,18 @@ fn compile_bundle_loop(
 
         // This iteration's output introspector: the fresh bundle introspector
         // wrapped with the *post-discovery* asset/document snapshot.
+        let documents = resolver.documents_snapshot();
+        let inline_bodies = documents
+            .iter()
+            .map(|doc| (document_body_key(&doc.output), doc.body.clone()))
+            .collect();
         let output = TwylaIntrospector {
             inner: document.introspector.clone(),
             assets: resolver.assets_snapshot(),
-            documents: resolver.documents_snapshot(),
+            documents,
             file_docs: file_docs.clone(),
+            file_bodies: file_bodies.clone(),
+            inline_bodies,
             ctx: ctx.clone(),
         };
 
@@ -727,6 +757,12 @@ fn is_twyla_introspection(introspection: &Introspection) -> bool {
             .downcast::<ResolvedDocumentIntrospect>()
             .is_some()
         || introspection.downcast::<DocumentAtIntrospect>().is_some()
+        || introspection
+            .downcast::<DocumentBodyIntrospect>()
+            .is_some()
+        || introspection
+            .downcast::<DocumentBodyAtIntrospect>()
+            .is_some()
         || introspection
             .downcast::<DocumentsArrayIntrospect>()
             .is_some()
@@ -1424,6 +1460,263 @@ mod tests {
         assert!(
             inline_html.contains("ARG:none"),
             "external template inline document leaked internal path via source arg:\n{inline_html}"
+        );
+    }
+
+    fn compile_main_err(body: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("content")).unwrap();
+        std::fs::write(dir.path().join("content/main.typ"), body).unwrap();
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        match world.compile_bundle(&mut resolver) {
+            Ok(_) => panic!("expected compile error"),
+            Err(err) => format!("{err:#}"),
+        }
+    }
+
+    #[test]
+    fn document_body_current_page_file_and_inline() {
+        let outputs = compile_outputs(concat!(
+            "Alpha beta gamma.\n",
+            "#context {\n",
+            "  let b = document.body()\n",
+            "  if b != none [SELF:#plain-text(b).trim()]\n",
+            "}\n",
+            "#document(output: \"note.html\")[\n",
+            "  Delta epsilon.\n",
+            "  #context {\n",
+            "    let b = document.body()\n",
+            "    if b != none [INLINE_SELF:#plain-text(b).trim()]\n",
+            "  }\n",
+            "]\n",
+        ));
+
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("SELF:Alpha beta gamma."),
+            "document.body() for current file page failed:\n{main}"
+        );
+
+        let note = doc_html(&outputs, "note.html");
+        assert!(
+            note.contains("INLINE_SELF:Delta epsilon."),
+            "document.body() for current inline page failed:\n{note}"
+        );
+    }
+
+    #[test]
+    fn document_body_from_documents_dicts_and_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content/blog")).unwrap();
+        std::fs::write(
+            dir.path().join("content/blog/post.typ"),
+            concat!(
+                "#set document(title: \"Post One\", kind: \"post\")\n",
+                "Hello *blog* world!\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("content/main.typ"),
+            concat!(
+                "#document(output: \"aside.html\")[Aside content here.]\n",
+                "#context {\n",
+                "  for d in documents() {\n",
+                "    assert(\"body\" not in d)\n",
+                "    if d.output != \"/index.html\" {\n",
+                "      let b = document.body(d)\n",
+                "      if b != none [DICT:#(d.output)=#(plain-text(b).trim())|]\n",
+                "    }\n",
+                "  }\n",
+                "  let slash = document.body(\"/blog/post/index.html\")\n",
+                "  let noslash = document.body(\"blog/post/index.html\")\n",
+                "  let missing = document.body(\"/no/such/page.html\")\n",
+                "  [SLASH:#if slash != none { plain-text(slash).trim() }|]\n",
+                "  [NOSLASH:#if noslash != none { plain-text(noslash).trim() }|]\n",
+                "  [MISSING:#repr(missing)|]\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        let outputs = world.compile_bundle(&mut resolver).unwrap();
+
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("DICT:/blog/post/index.html=Hello blog world!|"),
+            "document.body(d) missing file page body:\n{main}"
+        );
+        assert!(
+            main.contains("DICT:/aside.html=Aside content here.|"),
+            "document.body(d) missing inline document body:\n{main}"
+        );
+        assert!(
+            main.contains("SLASH:Hello blog world!|"),
+            "document.body(\"/blog/post/index.html\") failed:\n{main}"
+        );
+        assert!(
+            main.contains("NOSLASH:Hello blog world!|"),
+            "document.body(\"blog/post/index.html\") failed:\n{main}"
+        );
+        assert!(
+            main.contains("MISSING:none|"),
+            "unknown path did not return none:\n{main}"
+        );
+    }
+
+    #[test]
+    fn document_body_dict_short_circuit_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content/blog")).unwrap();
+        std::fs::write(
+            dir.path().join("content/blog/post.typ"),
+            "Original post body.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("content/main.typ"),
+            concat!(
+                "#context {\n",
+                "  let d = documents().find(x => x.output == \"/blog/post/index.html\")\n",
+                "  let overridden = document.body((..d, body: [Custom override]))\n",
+                "  let suppressed = document.body((..d, body: none))\n",
+                "  let synthetic = document.body((body: [Synthetic only]))\n",
+                "  let synthetic_none = document.body((body: none))\n",
+                "  [OVER:#plain-text(overridden)]\n",
+                "  [SUPP:#repr(suppressed)]\n",
+                "  [SYN:#plain-text(synthetic)]\n",
+                "  [SYNNONE:#repr(synthetic_none)]\n",
+                "}\n",
+            ),
+        )
+        .unwrap();
+
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        let outputs = world.compile_bundle(&mut resolver).unwrap();
+
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("OVER:Custom override"),
+            "override body short-circuit failed:\n{main}"
+        );
+        assert!(
+            main.contains("SUPP:none"),
+            "body: none short-circuit failed:\n{main}"
+        );
+        assert!(
+            main.contains("SYN:Synthetic only"),
+            "synthetic dict body short-circuit failed:\n{main}"
+        );
+        assert!(
+            main.contains("SYNNONE:none"),
+            "synthetic dict body: none short-circuit failed:\n{main}"
+        );
+    }
+
+    #[test]
+    fn inline_document_body_registers_for_emission() {
+        let outputs = compile_outputs(concat!(
+            "#context {\n",
+            "  let a = document(output: \"method.html\")[Method inline body]\n",
+            "  let b = document(output: \"static.html\")[Static inline body]\n",
+            "  [M:#plain-text(a.body())]\n",
+            "  [S:#plain-text(document.body(b))]\n",
+            "}\n",
+        ));
+
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("M:Method inline body"),
+            "inline_doc.body() did not return body:\n{main}"
+        );
+        assert!(
+            main.contains("S:Static inline body"),
+            "document.body(inline_doc) did not return body:\n{main}"
+        );
+        assert!(
+            doc_html(&outputs, "method.html").contains("Method inline body"),
+            "inline_doc.body() did not register inline document for emission"
+        );
+        assert!(
+            doc_html(&outputs, "static.html").contains("Static inline body"),
+            "document.body(inline_doc) did not register inline document for emission"
+        );
+    }
+
+    #[test]
+    fn document_body_returns_raw_body_without_template_chrome() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("content")).unwrap();
+        std::fs::create_dir_all(dir.path().join("templates")).unwrap();
+        std::fs::write(
+            dir.path().join("templates/lib.typ"),
+            concat!(
+                "#let template(body) = [\n",
+                "  CHROME_HEADER\n",
+                "  #body\n",
+                "  #context {\n",
+                "    let b = document.body()\n",
+                "    if b != none [RAW:#plain-text(b).trim()]\n",
+                "  }\n",
+                "]\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("content/main.typ"), "Pure page prose.").unwrap();
+
+        let ctx = TwylaContext::new(dir.path(), Some("https://example.com".into())).unwrap();
+        let world = RenderWorld::new(&ctx).unwrap();
+        let mut resolver = Resolver::new(&world.ctx);
+        let outputs = world.compile_bundle(&mut resolver).unwrap();
+
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains("RAW:Pure page prose."),
+            "template document.body() did not return raw page body:\n{main}"
+        );
+        assert!(
+            !main.contains("RAW:CHROME_HEADER"),
+            "template document.body() unexpectedly included template chrome:\n{main}"
+        );
+    }
+
+    #[test]
+    fn document_body_invalid_targets_error_cleanly() {
+        let non_doc_content = compile_main_err("#context document.body([not a document])");
+        assert!(
+            non_doc_content.contains("expected a `document(..)` element"),
+            "unexpected error for non-document content:\n{non_doc_content}"
+        );
+
+        let missing_keys = compile_main_err("#context document.body((foo: 1))");
+        assert!(
+            missing_keys.contains("`body` or `output`"),
+            "unexpected error for dict missing keys:\n{missing_keys}"
+        );
+
+        let bad_body_type = compile_main_err("#context document.body((body: 123))");
+        assert!(
+            bad_body_type.contains("expected `body` in document dictionary to be content or none"),
+            "unexpected error for non-content body key:\n{bad_body_type}"
+        );
+
+        let bad_output_type = compile_main_err("#context document.body((output: 42))");
+        assert!(
+            bad_output_type.contains("expected `output` in document dictionary to be a string"),
+            "unexpected error for non-string output key:\n{bad_output_type}"
+        );
+
+        let wrong_arg_type = compile_main_err("#context document.body(123)");
+        assert!(
+            wrong_arg_type.contains("expected"),
+            "unexpected error for integer argument:\n{wrong_arg_type}"
         );
     }
 }
