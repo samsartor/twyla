@@ -97,6 +97,14 @@ pub struct Resolver {
     /// the output dir. Usage (`outputs`) isn't reset per pass instead,
     /// because it's part of the value convergence compares.
     pass_requested: HashMap<u128, Vec<OutputReq>>,
+    /// Every `asset.js` request seen in regular pages in the current discovery
+    /// pass.
+    pass_js_reqs: Vec<AssetReq>,
+    /// Feed-only `asset.js` requests carried from the previous pass of this
+    /// compile so `prepare_pass` doesn't evict them before `build_feeds` runs
+    /// on the next fixed-point iteration. Cleared in `reset_js_groups` and
+    /// replaced after each pass's feed build.
+    carry_feed_js_reqs: Vec<AssetReq>,
     /// Warnings of the assets requested since the last drain (e.g. a
     /// best-effort svg minify that fell back to verbatim), pushed on every
     /// request — fresh build or cache hit — so a cached asset's warnings
@@ -201,6 +209,8 @@ impl Resolver {
             js_groups: HashMap::new(),
             documents: IdHashMap::new(),
             pass_requested: HashMap::new(),
+            pass_js_reqs: Vec::new(),
+            carry_feed_js_reqs: Vec::new(),
             warnings: Vec::new(),
             building: DepRecorder::new(),
             building_batch: Vec::new(),
@@ -286,6 +296,7 @@ impl Resolver {
         self.revalidate();
         self.clear_asset_usage();
         self.reset_js_groups();
+        self.reset_feeds();
         self.clear_documents();
     }
 
@@ -304,7 +315,18 @@ impl Resolver {
         self.clear_documents();
         self.begin_pass();
         let reqs: Vec<&'r AssetReq> = reqs.into_iter().collect();
-        self.prebuild_js_groups(reqs.iter().copied());
+        self.pass_js_reqs = reqs
+            .iter()
+            .filter(|req| matches!(req.spec, AssetSpec::Js(_)))
+            .map(|req| (*req).clone())
+            .collect();
+        let all_js: Vec<AssetReq> = self
+            .pass_js_reqs
+            .iter()
+            .chain(self.carry_feed_js_reqs.iter())
+            .cloned()
+            .collect();
+        self.prebuild_js_groups(all_js.iter());
         self.prebuild_assets(world, reqs);
     }
 
@@ -342,7 +364,7 @@ impl Resolver {
         let todo: Vec<&AssetReq> = reqs
             .into_iter()
             .filter(|req| {
-                !matches!(req.spec, AssetSpec::Js(_))
+                !matches!(req.spec, AssetSpec::Js(_) | AssetSpec::Feed(_))
                     && !self.assets.contains_key(&req.spec)
                     && !self.failed.contains_key(&req.spec)
                     && seen.insert(&req.spec)
@@ -521,6 +543,7 @@ impl Resolver {
     /// requested (see `pass_requested`).
     fn begin_pass(&mut self) {
         self.pass_requested.clear();
+        self.pass_js_reqs.clear();
     }
 
     /// Forget how assets were used (clears each asset's `outputs`). Called once
@@ -548,8 +571,120 @@ impl Resolver {
             .retain(|asset| !matches!(asset.spec, AssetSpec::Js(_)));
         self.failed
             .retain(|spec, _| !matches!(spec, AssetSpec::Js(_)));
+        self.carry_feed_js_reqs.clear();
         for group in self.js_groups.values_mut() {
             group.used = false;
+        }
+    }
+
+    /// Drop cached `asset.feed` results at the start of each compile: feeds
+    /// depend on live site documents and templates, so `compile_bundle_loop`
+    /// rebuilds them fresh each compile.
+    fn reset_feeds(&mut self) {
+        self.assets
+            .retain(|asset| !matches!(asset.spec, AssetSpec::Feed(_)));
+        self.failed
+            .retain(|spec, _| !matches!(spec, AssetSpec::Feed(_)));
+    }
+
+    /// Drop `asset.feed` records that are no longer requested in the current
+    /// discovery pass (e.g. a preliminary pass's empty feed spec).
+    pub fn retain_live_feeds(&mut self, live: &HashSet<AssetSpec>) {
+        self.assets
+            .retain(|asset| !matches!(asset.spec, AssetSpec::Feed(_)) || live.contains(&asset.spec));
+        self.failed
+            .retain(|spec, _| !matches!(spec, AssetSpec::Feed(_)) || live.contains(spec));
+        if live.is_empty() {
+            self.carry_feed_js_reqs.clear();
+        }
+    }
+
+    /// File a feed asset built by `compile_bundle_loop` into `assets` (or
+    /// `failed`), ready for [`resolve_asset`](Self::resolve_asset) to record
+    /// its per-request output policies and return any error.
+    pub fn file_feed_result(
+        &mut self,
+        spec: AssetSpec,
+        span: Span,
+        result: SourceResult<Built>,
+        warnings: Vec<SourceDiagnostic>,
+    ) {
+        match result {
+            Ok(built) => {
+                self.failed.remove(&spec);
+                let mut asset = resolved_asset(&self.ctx, spec, span, built);
+                asset.warnings = warnings;
+                if let Some(old) = self.assets.get(&asset.spec) {
+                    if old.built == asset.built && old.warnings == asset.warnings {
+                        return;
+                    }
+                    asset.outputs = old.outputs.clone();
+                    asset.output_spans = old.output_spans.clone();
+                    asset.resolutions = old.resolutions.clone();
+                }
+                self.assets.insert_overwrite(Arc::new(asset));
+            }
+            Err(errors) => {
+                self.assets.remove(&spec);
+                self.failed.insert(
+                    spec,
+                    FailedAsset {
+                        span,
+                        deps: Vec::new(),
+                        warnings,
+                        errors,
+                        diag_sources: Vec::new(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Look up a resolved asset by its spec.
+    pub fn resolved_asset_by_spec(&self, spec: &AssetSpec) -> Option<&Arc<ResolvedAsset>> {
+        self.assets.get(spec)
+    }
+
+    /// Prebuild and resolve extra non-feed assets discovered while rendering
+    /// feed entry HTML (without clearing `pass_requested` or `documents`).
+    pub fn resolve_extra_assets(
+        &mut self,
+        world: Tracked<dyn World + '_>,
+        reqs: &[AssetReq],
+    ) -> SourceResult<()> {
+        let non_feed: Vec<&AssetReq> = reqs
+            .iter()
+            .filter(|req| !matches!(req.spec, AssetSpec::Feed(_)))
+            .collect();
+        let next_feed_js: Vec<AssetReq> = non_feed
+            .iter()
+            .filter(|req| matches!(req.spec, AssetSpec::Js(_)))
+            .map(|req| (*req).clone())
+            .collect();
+        if next_feed_js != self.carry_feed_js_reqs {
+            self.carry_feed_js_reqs = next_feed_js;
+            let all_js: Vec<AssetReq> = self
+                .pass_js_reqs
+                .iter()
+                .chain(self.carry_feed_js_reqs.iter())
+                .cloned()
+                .collect();
+            self.prebuild_js_groups(all_js.iter());
+        }
+        if non_feed.is_empty() {
+            return Ok(());
+        }
+        self.prebuild_assets(world, non_feed.iter().copied());
+        let mut errors = EcoVec::new();
+        for req in non_feed {
+            if let Err(errs) = self.resolve_asset(world, req) {
+                errors.extend(errs);
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
         }
     }
 
@@ -825,12 +960,18 @@ impl Resolver {
             }
         }
         if !self.assets.contains_key(&req.spec) && !self.failed.contains_key(&req.spec) {
-            // `asset.js` specs are built by `prebuild_js_groups`, never here;
-            // every one of this pass's requests has a record by now.
+            // `asset.js` specs are built by `prebuild_js_groups` and
+            // `asset.feed` specs by `compile_bundle_loop`, never here.
             if matches!(req.spec, AssetSpec::Js(_)) {
                 return Err(eco_vec![SourceDiagnostic::error(
                     req.span,
                     "asset.js: internal error: this entry was not built with its group",
+                )]);
+            }
+            if matches!(req.spec, AssetSpec::Feed(_)) {
+                return Err(eco_vec![SourceDiagnostic::error(
+                    req.span,
+                    "asset.feed: internal error: this feed was not built by the compile loop",
                 )]);
             }
             // The recorder belongs to the resolver, not the build: whatever
@@ -996,6 +1137,7 @@ impl Resolver {
                 diag_sources,
             )?,
             AssetSpec::Js(_) => unreachable!("built in groups by `prebuild_js_groups`"),
+            AssetSpec::Feed(_) => unreachable!("built by `compile_bundle_loop`"),
         };
         self.cache.absorb(&mut built);
         Ok(resolved_asset(&self.ctx, spec.clone(), span, built))

@@ -24,7 +24,8 @@ An asset can be consumed in three ways:
   `asset.svg`, and `asset.typst` (`"svg"`/`"png"`); `<link rel="modulepreload">`
   tags for static dependencies before `<script type="module">` (`"esm"`) or a
   classic `<script>` (`"iife"`) for `asset.js`; an inline `<style>` for
-  `asset.sass`; and no HTML markup for `asset.file`, `asset.raw`, and
+  `asset.sass`; `<link rel="alternate" type=".." title=".." href="..">` for
+  `asset.feed`; and no HTML markup for `asset.file`, `asset.raw`, and
   `asset.typst` (`"pdf"`/`"html"`).
 - *Link (`asset.*(..).url()`)*: requires `#context`; emits the built file(s)
   and returns the public URL string for custom HTML tags or attributes (such as
@@ -56,6 +57,7 @@ column lists the HTML markup it also renders in place on HTML pages:
   [#link(<asset-sass>)[`asset.sass`]], [Path or `bytes`], [Compiled CSS from Sass or SCSS (via `grass`).], [Inline `<style>` (and still emits `.css` file).],
   [#link(<asset-typst>)[`asset.typst`]], [`.typ` path or `content`], [Standalone stock-Typst compilation to SVG, PNG, PDF, or HTML.], [`<img src="..">` for `"svg"`/`"png"` (with `width`/`height` when available); _none_ for `"pdf"`/`"html"`.],
   [#link(<asset-js>)[`asset.js`]], [Project entry path], [Bundled JS/TS/JSX with code splitting, asset queries, and workers (via `rolldown`).], [`<link rel="modulepreload">` for static chunks + `<script type="module" src="..">` (`"esm"`), or `<script src="..">` (`"iife"`).],
+  [#link(<asset-feed>)[`asset.feed`]], [`auto` or entry dicts], [Atom 1.0 or RSS 2.0 XML syndication feed (defaults to `/atom.xml` / `/rss.xml`).], [`<link rel="alternate" type=".." title=".." href="..">`],
 )
 
 == Output paths <asset-output>
@@ -97,5 +99,73 @@ it once and emits copies at each path.
     "/sass/main.sass",
     output: (hash, ext, stem) => "css/" + stem + "-" + hash.slice(0, 8) + "." + ext,
   ).url(),
+)
+```
+
+== Feeds <asset-feeds>
+
+#link(<asset-feed>)[`asset.feed`] builds Atom 1.0 (`format: "atom"`, default)
+and RSS 2.0 (`format: "rss"`) XML feeds directly from your site's pages or
+custom entry dictionaries.
+
+- *Zero-config defaults*: place `#asset.feed(title: "My Blog")` inside `<head>`
+  in `templates/lib.typ`. By default (`entries: auto`), Twyla includes every
+  non-draft page from #link(<documents>)[`documents()`] with a `date`, sorted
+  newest-first (tie-breaking by output path), writes `/atom.xml` (or `/rss.xml`
+  for `format: "rss"`), deduplicates identical feed specs across pages, and
+  renders `<link rel="alternate" type="application/atom+xml" title="My Blog" href="..">`.
+- *Entry body rendering*: for each entry whose `output` matches a site page (or
+  that provides Typst `content` in `body`), Twyla invokes your active
+  `template(body, .., feed: "atom" | "rss")` function and compiles the result
+  to an HTML fragment with absolute asset URLs and cross-document `#link(<label>)`
+  URLs (under `--base-url`). Return `body` without site chrome when
+  `feed != none`, or return `none` to omit full content for a summary-only feed.
+  You can also override or opt out per entry by setting `body: none`,
+  `body: [custom]`, or a pre-rendered HTML `str`.
+- *Feed lints*: Twyla warns when a feed is built without `--base-url`
+  (`feed-missing-base-url`), when an Atom feed has no feed-level `author` and
+  not every entry sets one (`feed-missing-author`), when an entry renders
+  full-page wrapper/chrome elements such as `<html>`, `<body>`, `<nav>`, or
+  `<footer>` (`feed-html-wrapper`), or when an entry contains relative
+  links/media URLs under `--base-url` (`feed-relative-url`).
+
+=== Entry field mapping
+
+Each entry dictionary may come directly from #link(<documents>)[`documents()`]
+or be mapped/constructed by hand. Unrecognized keys (such as `draft`, `kind`,
+`extra`, `output`, `source`, and `redirect-status`) are ignored.
+
+#table(
+  columns: 4,
+  table.header[Dict key][Accepted types][Atom 1.0][RSS 2.0],
+  [`title`], [`str` or `content`], [`<title>` (plain text)], [`<title>` (plain text)],
+  [`url`], [`str`], [`<link rel="alternate" href=".."/>` (+ default `<id>`)], [`<link>` (+ default `<guid isPermaLink="true">`)],
+  [`id`], [`str`], [`<id>` (defaults to `url`)], [`<guid isPermaLink="false">` (`"true"` if `http(s)://`)],
+  [`date`], [`datetime`], [`<published>` (+ default `<updated>`)], [`<pubDate>`],
+  [`updated`], [`datetime`], [`<updated>` (defaults to `date`)], [_Ignored_],
+  [`description`], [`str` or `content`], [`<summary>` (plain text)], [`<description>` (plain text)],
+  [`body` / `content`], [`content`, `str`, or `none`], [`<content type="html">`], [`<content:encoded>` (CDATA)],
+  [`author` / `authors`], [`str`, `(name:, email:, uri:)`, or `array`], [`<author><name>..</name>..</author>`], [`<author>` (with email) or `<dc:creator>`],
+  [`categories`], [`array` of `str` or `(term:, label:, scheme:)`], [`<category term=".." label=".." scheme=".."/>`], [`<category domain="..">term</category>`],
+  [`enclosure`], [`(url:, length:, type:)`], [`<link rel="enclosure" href=".." length=".." type=".."/>`], [`<enclosure url=".." length=".." type=".."/>`],
+)
+
+```example
+// Emit both Atom (/atom.xml) and RSS (/rss.xml) discovery links in <head>:
+#asset.feed(title: "My Blog", author: "Ada Lovelace", format: "atom")
+#asset.feed(title: "My Blog", author: "Ada Lovelace", format: "rss")
+
+// Filter to blog posts, attach categories from `extra`, and opt out of body:
+#context asset.feed(
+  documents()
+    .filter(d => d.kind == "post" and not d.draft and d.date != none)
+    .map(d => (
+      ..d,
+      author: (name: "Ada", email: "ada@example.com"),
+      categories: if d.extra != none { d.extra.at("tags", default: ()) } else { () },
+      body: none,
+    )),
+  title: "Blog Summaries",
+  output: "/blog/atom.xml",
 )
 ```

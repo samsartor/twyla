@@ -22,13 +22,15 @@
 //! - [`IMAGE_RULE`] — `<img src>` points at a fingerprinted asset URL
 //!   (resolved through [`crate::asset`]) instead of upstream's base64 inline.
 
+use comemo::Tracked;
 use ecow::{EcoString, eco_format};
 use typst_html::{HtmlElem, attr, tag};
-use typst_library::diag::{At, warning};
+use typst_library::diag::{At, SourceDiagnostic, warning};
+use typst_library::engine::Engine;
 use typst_library::foundations::{
-    Derived, Dict, Module, NativeElement, NativeRuleMap, Packed, ShowFn, Target,
+    Derived, Dict, Module, NativeElement, NativeRuleMap, Packed, ShowFn, Target, elem,
 };
-use typst_library::introspection::Counter;
+use typst_library::introspection::{Counter, History, Introspect, Introspector, Location};
 use typst_library::layout::BlockElem;
 use typst_library::loading::DataSource;
 use typst_library::model::{Destination, EarlyLinkResolver, HeadingElem, LinkElem};
@@ -36,6 +38,9 @@ use typst_library::text::SpaceElem;
 use typst_library::visualize::{
     ExchangeFormat, ImageElem, ImageFormat, RasterFormat, VectorFormat,
 };
+use typst::syntax::{Span, VirtualPath};
+
+use twyla_core::project::build_document_url;
 
 use crate::asset::{
     AssetSource, AssetSpec, FileSpec, OutputReq, RawSpec, image, resolve_image_or_request,
@@ -76,6 +81,41 @@ pub fn install(rules: &mut NativeRuleMap) {
     rules.register(Target::Paged, crate::asset::typst_doc::SHOW_RULE);
     rules.register(Target::Html, crate::asset::js::SHOW_RULE);
     rules.register(Target::Paged, crate::asset::js::SHOW_RULE);
+    rules.register(Target::Html, crate::asset::feed::SHOW_RULE);
+    rules.register(Target::Paged, crate::asset::feed::SHOW_RULE);
+}
+
+/// Internal style marker set while rendering feed entry bodies to HTML,
+/// telling [`LINK_RULE`] to resolve cross-document location links to absolute
+/// site URLs (when `--base-url` is configured) instead of bundle-relative URIs.
+/// Not user-constructible or bound in the global scope (mirrors
+/// [`crate::document::TwylaSite`]).
+#[elem]
+pub(crate) struct TwylaFeedMode {
+    #[default(false)]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Hash)]
+struct FeedTargetIntrospect(Location);
+
+impl Introspect for FeedTargetIntrospect {
+    type Output = (Option<VirtualPath>, Option<EcoString>);
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        (
+            introspector.path(self.0).cloned(),
+            introspector.anchor(self.0).cloned(),
+        )
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "feed link target did not stabilize")
+    }
 }
 
 /// Heading id: an explicit label wins (so `#link(<slug>)` → `#slug`
@@ -142,7 +182,7 @@ const HEADING_RULE: ShowFn<HeadingElem> = |elem, engine, styles| {
 /// defaults reduce to this on samsartor.com). Internal links (relative
 /// URLs, mailto, intra-/cross-doc label destinations) pass through
 /// unchanged. Otherwise identical to upstream's `LINK_RULE`.
-const LINK_RULE: ShowFn<LinkElem> = |elem, engine, _| {
+const LINK_RULE: ShowFn<LinkElem> = |elem, engine, styles| {
     let span = elem.span();
     let dest = elem.dest.resolve_early(engine, span)?;
 
@@ -157,6 +197,8 @@ const LINK_RULE: ShowFn<LinkElem> = |elem, engine, _| {
         bu.cast::<EcoString>().ok()
     })()
     .unwrap_or_default();
+
+    let feed_mode = styles.get(TwylaFeedMode::active);
 
     let mut external = false;
     let href = match dest {
@@ -173,6 +215,25 @@ const LINK_RULE: ShowFn<LinkElem> = |elem, engine, _| {
                 "positional link was ignored during HTML export"
             ));
             None
+        }
+        Destination::Location(location) if feed_mode => {
+            let (from_path, _) = engine.introspect(FeedTargetIntrospect(elem.location().unwrap()));
+            let (to_path, anchor) = engine.introspect(FeedTargetIntrospect(location));
+            match to_path {
+                Some(to) if from_path.as_ref() != Some(&to) => {
+                    let base = (!site_base.is_empty()).then_some(site_base.as_str());
+                    let url = build_document_url(base, to.get_without_slash());
+                    let href = match anchor {
+                        Some(a) if !a.is_empty() => eco_format!("{url}#{a}"),
+                        _ => url.into(),
+                    };
+                    Some(href)
+                }
+                _ => Some(match anchor {
+                    Some(a) => eco_format!("#{a}"),
+                    None => EcoString::from("#"),
+                }),
+            }
         }
         Destination::Location(location) => Some(
             EarlyLinkResolver::new(elem.location().unwrap(), span)

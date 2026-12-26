@@ -16,6 +16,7 @@ twyla-asset-svg = { path = "crates/asset-svg" }
 twyla-asset-image = { path = "crates/asset-image" }
 twyla-asset-typst = { path = "crates/asset-typst" }
 twyla-asset-js = { path = "crates/asset-js" }
+twyla-asset-feed = { path = "crates/asset-feed" }
 twyla-render = { path = "crates/render" }
 twyla-serve = { path = "crates/serve" }
 twyla-convert = { path = "crates/convert" }
@@ -138,6 +139,8 @@ serde = { version = "1", features = ["derive"] }
 base64 = "0.22"
 # Terminal progress display while compiling (`twyla build`, `serve` rebuilds).
 indicatif = "0.18"
+# RSS 2.0 and Atom 1.0 XML serialization for `asset.feed`.
+quick-xml = "0.39"
 # Scratch output dir for tests.
 tempfile = "3"
 

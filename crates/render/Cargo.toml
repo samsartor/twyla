@@ -19,6 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 slug.workspace = true
+twyla-asset-feed.workspace = true
 twyla-asset-image.workspace = true
 twyla-asset-js.workspace = true
 twyla-asset-sass.workspace = true

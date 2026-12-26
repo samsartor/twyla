@@ -303,7 +303,7 @@
       See #link(<assets-concept>)[Assets] for the high-level asset model,
       default HTML rendering, caching, and #link(<asset-output>)[Output paths].
       Every asset type can be placed directly in content as an element and
-      exposes `.url()` and `.read()` below, followed by the seven asset
+      exposes `.url()` and `.read()` below, followed by the eight asset
       constructors.
     ],
   ),
@@ -376,6 +376,7 @@
     children: (
       (title: "Asset types at a glance", anchor: "assets-overview"),
       (title: "Output paths", anchor: "asset-output"),
+      (title: "Feeds", anchor: "asset-feeds"),
     ),
   ),
   (
