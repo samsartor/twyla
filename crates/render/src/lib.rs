@@ -29,5 +29,6 @@ pub use session::{Rebuild, RenderSession};
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
-    pub use crate::lint::{Page, lint_page};
+    pub use crate::lint::{FeedEntryLintInfo, FeedLintInfo, Page, lint_feed, lint_page};
+    pub use crate::render::render_site_with_feed_lints;
 }
