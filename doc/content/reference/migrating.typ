@@ -2,6 +2,7 @@
   title: "Migrating an existing site",
   description: "Diff-driven conversion from Zola or Hugo to Twyla using twyla convert and twyla md2typ.",
   kind: "reference",
+  extra: (group: "Concepts", order: 5),
 )
 
 = Migrating an existing site <migrating>

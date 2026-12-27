@@ -3,6 +3,7 @@
   title: "Documents & pages",
   description: "How Twyla discovers pages, configures metadata with document(), routes files, and handles redirects.",
   kind: "reference",
+  extra: (group: "Concepts", order: 1),
 )
 
 = Documents & pages <documents-concept>

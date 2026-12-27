@@ -3,6 +3,7 @@
   title: "HTML & templates",
   description: "Authoring HTML with Typst's html module, automatic template(body, ..) wrapping, and local or Git themes.",
   kind: "reference",
+  extra: (group: "Concepts", order: 4),
 )
 
 = HTML & templates <html-and-templates>

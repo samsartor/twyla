@@ -3,6 +3,7 @@
   title: "Reference",
   description: "Overview of Twyla's architecture, concepts, API extensions, and CLI.",
   kind: "reference",
+  extra: (order: 0, nav-title: "Overview"),
 )
 
 = Reference <how-twyla-works>
