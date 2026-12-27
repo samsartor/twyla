@@ -2,6 +2,7 @@
   title: "JavaScript & TypeScript",
   description: "Bundling JavaScript, TypeScript, and JSX with rolldown in Twyla: code splitting, asset queries, workers, and import.meta.",
   kind: "reference",
+  extra: (group: "Concepts", order: 3),
 )
 
 = JavaScript & TypeScript <javascript>

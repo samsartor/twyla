@@ -2,6 +2,7 @@
   title: "Assets",
   description: "Twyla's content-addressed asset pipeline, supported asset types, caching, and output path policies.",
   kind: "reference",
+  extra: (group: "Concepts", order: 2),
 )
 
 = Assets <assets-concept>
