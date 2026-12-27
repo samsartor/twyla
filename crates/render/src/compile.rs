@@ -32,9 +32,10 @@ use twyla_core::project::{TwylaContext, present_output};
 use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
 use crate::document::{
     DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentBodyAtIntrospect,
-    DocumentBodyIntrospect, DocumentOutput, DocumentsArrayIntrospect, ResolvedDocument,
-    ResolvedDocumentIntrospect, TwylaCurrentDocument, TwylaDocument, derive_output,
-    document_body_key, document_meta_key,
+    DocumentBodyIntrospect, DocumentLocationAtIntrospect, DocumentLocationIntrospect,
+    DocumentOutput, DocumentsArrayIntrospect, ResolvedDocument, ResolvedDocumentIntrospect,
+    ResolvedDocumentLocationIntrospect, TwylaCurrentDocument, TwylaDocument, derive_output,
+    document_body_key, document_location_for, document_location_key, document_meta_key,
 };
 use crate::progress;
 use crate::redirect::{Redirect, RedirectStatus};
@@ -340,26 +341,31 @@ pub struct TwylaIntrospector {
 struct DocumentRow {
     metadata: Value,
     body: Content,
+    path: Option<VirtualPath>,
 }
 
-// Introspector::value takes opaque keys. Keep the two reads independently
-// tracked by comemo while pointing both at the same ordered row.
+// Introspector::value takes opaque keys. Keep metadata, body, and existence/
+// location reads independently tracked by comemo while pointing at the same
+// ordered row.
 enum DocumentField {
     Metadata(usize),
     Body(usize),
+    Location,
 }
 
 #[derive(Default)]
 struct DocumentTable {
     rows: Vec<DocumentRow>,
     index: HashMap<u128, DocumentField>,
+    locations: HashMap<Location, usize>,
 }
 
 impl DocumentTable {
     fn new<'a>(docs: impl Iterator<Item = &'a ResolvedDocument>, ctx: &TwylaContext) -> Self {
         let capacity = docs.size_hint().0;
         let mut rows = Vec::with_capacity(capacity);
-        let mut index = HashMap::with_capacity(2 * capacity);
+        let mut index = HashMap::with_capacity(3 * capacity);
+        let mut locations = HashMap::with_capacity(capacity);
         for (i, doc) in docs.enumerate() {
             // Match the first listing entry until output conflicts are diagnosed.
             index
@@ -368,19 +374,40 @@ impl DocumentTable {
             index
                 .entry(document_body_key(&doc.output))
                 .or_insert(DocumentField::Body(i));
+            index
+                .entry(document_location_key(&doc.output))
+                .or_insert(DocumentField::Location);
+            locations
+                .entry(document_location_for(&doc.output))
+                .or_insert(i);
             rows.push(DocumentRow {
                 metadata: doc.to_dict(ctx).into_value(),
                 body: doc.body.clone(),
+                path: VirtualPath::new(&doc.output).ok(),
             });
         }
-        Self { rows, index }
+        Self {
+            rows,
+            index,
+            locations,
+        }
     }
 
     fn get(&self, key: u128) -> Option<Value> {
         Some(match *self.index.get(&key)? {
             DocumentField::Metadata(i) => self.rows[i].metadata.clone(),
             DocumentField::Body(i) => Value::Content(self.rows[i].body.clone()),
+            DocumentField::Location => Value::Bool(true),
         })
+    }
+
+    fn contains_location(&self, location: Location) -> bool {
+        self.locations.contains_key(&location)
+    }
+
+    fn path_for_location(&self, location: Location) -> Option<&VirtualPath> {
+        let idx = *self.locations.get(&location)?;
+        self.rows[idx].path.as_ref()
     }
 }
 
@@ -442,11 +469,17 @@ impl Introspector for TwylaIntrospector {
     }
 
     fn document(&self, location: Location) -> Option<Location> {
-        self.inner.document(location)
+        self.inner.document(location).or_else(|| {
+            (self.files.contains_location(location) || self.inline.contains_location(location))
+                .then_some(location)
+        })
     }
 
     fn path(&self, location: Location) -> Option<&VirtualPath> {
-        self.inner.path(location)
+        self.inner
+            .path(location)
+            .or_else(|| self.files.path_for_location(location))
+            .or_else(|| self.inline.path_for_location(location))
     }
 
     /// Twyla's extension: answer the documents-listing key with the ordered
@@ -777,6 +810,15 @@ fn is_twyla_introspection(introspection: &Introspection) -> bool {
             .downcast::<DocumentBodyAtIntrospect>()
             .is_some()
         || introspection
+            .downcast::<DocumentLocationIntrospect>()
+            .is_some()
+        || introspection
+            .downcast::<ResolvedDocumentLocationIntrospect>()
+            .is_some()
+        || introspection
+            .downcast::<DocumentLocationAtIntrospect>()
+            .is_some()
+        || introspection
             .downcast::<DocumentsArrayIntrospect>()
             .is_some()
 }
@@ -821,6 +863,10 @@ fn discover_requests(
                 errors.extend(errs);
             }
         } else if let Some(req) = introspection.downcast::<ResolvedDocumentIntrospect>()
+            && let Err(errs) = resolver.collect_document(&req.0)
+        {
+            doc_conflicts.extend(errs);
+        } else if let Some(req) = introspection.downcast::<ResolvedDocumentLocationIntrospect>()
             && let Err(errs) = resolver.collect_document(&req.0)
         {
             doc_conflicts.extend(errs);
@@ -948,9 +994,23 @@ fn harvest_metadata(
 
     let arenas = Arenas::default();
     let mut info = DocumentInfo::default();
+    // Realize against a scratch sink: this pass runs against `EmptyIntrospector`
+    // before `file_docs` or `TwylaCurrentDocument::output` exist, so transient
+    // delayed errors inside `#context` blocks (e.g. direct `within(document.location("/other/index.html"))`)
+    // must not leak into the parent sink. Any genuine error will surface during
+    // `compile_bundle_loop`.
+    let mut harvest_sink = Sink::new();
+    let mut harvest_engine = Engine {
+        library: engine.library,
+        world: engine.world,
+        introspector: engine.introspector,
+        traced: engine.traced,
+        sink: harvest_sink.track_mut(),
+        route: engine.route.clone(),
+    };
     let children = (engine.library.routines.realize)(
         RealizationKind::Document { info: &mut info },
-        engine,
+        &mut harvest_engine,
         &mut Locator::root().split(),
         &arenas,
         &body,
@@ -1096,10 +1156,14 @@ fn metadata_styles(doc: &ResolvedDocument) -> Styles {
 }
 
 /// Wrap one page body in the native [`DocumentElem`] that typst-bundle routes to
-/// its own output file (keyed by `output`).
+/// its own output file (keyed by `output`), pre-assigned its deterministic
+/// [`document_location_for`] location so `document.location(..)` resolves to the
+/// exact same `Location` on pass 1 and pass 2+.
 fn wrap_document(output: &str, body: Content) -> Content {
     let path = BundlePath::new(VirtualPath::new(output).unwrap()).unwrap();
-    DocumentElem::new(path, body).pack()
+    DocumentElem::new(path, body)
+        .pack()
+        .located(document_location_for(output))
 }
 
 /// Deduplicate diagnostics. Mirrors `typst::deduplicate`.
@@ -1509,20 +1573,29 @@ mod tests {
 #let note = document(output: "notes/note.html")[
   = One
   = Two
-  #context [Local:#count(document.location())]
+  #context {
+    assert.ne(document.location(), here())
+    [Local:#count(document.location())]
+  }
 ]
 #context {
+  assert.ne(document.location(), here())
   [Local:#count(document.location())]
   let loc = document.location(note)
-  if loc != none {
-    [Remote:#count(loc)]
-    assert.eq(loc, document.location("/notes/note.html"))
-    assert.eq(loc, document.location("notes/note.html"))
-    for doc in documents() {
-      assert.eq(document.location(doc), if doc.output == "/notes/note.html" { loc } else { document.location() })
+  [Remote:#count(loc)]
+  for doc in documents() {
+    let doc-loc = document.location(doc)
+    assert.ne(doc-loc, none)
+    if doc.output == "/notes/note.html" {
+      assert.eq(doc-loc, loc)
+      assert.eq(doc-loc, document.location("/notes/note.html"))
+      assert.eq(doc-loc, document.location("notes/note.html"))
+    } else {
+      assert.eq(doc-loc, document.location())
     }
   }
   assert.eq(document.location("absent.html"), none)
+  assert.eq(document.location((output: "/absent.html")), none)
 }
 "#,
         );
@@ -1533,6 +1606,121 @@ mod tests {
         );
         let note = doc_html(&outputs, "notes/note.html");
         assert!(note.contains("Local:2"), "{note}");
+    }
+
+    #[test]
+    fn document_location_resolves_deterministically_on_pass_one() {
+        // Direct path and dictionary lookups for existing file pages work
+        // unguarded inside `within(..)` (not broken by harvest delayed errors)
+        // and settle in 1 pass when no cross-page element query is needed.
+        let (compiled_lookup, outputs_lookup) = compile_raw_project(&[
+            ("content/other.typ", "= A\n= B\n"),
+            (
+                "content/main.typ",
+                concat!(
+                    "= Home\n",
+                    "#context {\n",
+                    "  let other = document.location(\"/other/index.html\")\n",
+                    "  assert.ne(other, none)\n",
+                    "  assert.eq(other, document.location(\"other/index.html\"))\n",
+                    "  assert.eq(other, document.location((output: \"/other/index.html\")))\n",
+                    "  assert.eq(document.location(\"absent.html\"), none)\n",
+                    "  [OK]\n",
+                    "}\n",
+                ),
+            ),
+        ]);
+        assert_eq!(
+            compiled_lookup.iterations, 1,
+            "file-page document.location(path/dict) lookup should settle in 1 pass, took {}",
+            compiled_lookup.iterations
+        );
+        assert!(doc_html(&outputs_lookup, "index.html").contains("OK"));
+
+        // Unguarded `within(document.location("/other/index.html"))` and
+        // `within(document.location((output: ...)))` work without `if loc != none`.
+        let (compiled_direct, outputs_direct) = compile_raw_project(&[
+            ("content/other.typ", "= One\n= Two\n"),
+            (
+                "content/main.typ",
+                concat!(
+                    "= Home\n",
+                    "#context [\n",
+                    "  Path:#query(selector(heading).within(document.location(\"/other/index.html\"))).len()\n",
+                    "  |Dict:#query(selector(heading).within(document.location((output: \"/other/index.html\")))).len()\n",
+                    "]\n",
+                ),
+            ),
+        ]);
+        assert_eq!(
+            compiled_direct.iterations, 2,
+            "direct path/dict heading query should converge in 2 passes, took {}",
+            compiled_direct.iterations
+        );
+        let direct = doc_html(&outputs_direct, "index.html");
+        assert!(
+            direct.contains("Path:2") && direct.contains("|Dict:2"),
+            "{direct}"
+        );
+
+        // Across file pages, `document.location()` and `document.location(doc)` agree
+        // on pass 1 and scope heading queries directly without `if loc != none`.
+        let (compiled_query, outputs_query) = compile_raw_project(&[
+            ("content/other.typ", "= One\n= Two\n"),
+            (
+                "content/main.typ",
+                concat!(
+                    "= Home\n",
+                    "#let count(loc) = query(selector(heading).within(loc)).len()\n",
+                    "#context {\n",
+                    "  assert.ne(document.location(), here())\n",
+                    "  for doc in documents() {\n",
+                    "    let loc = document.location(doc)\n",
+                    "    if doc.output == \"/index.html\" {\n",
+                    "      assert.eq(loc, document.location())\n",
+                    "    }\n",
+                    "    [#doc.output:#count(loc)|]\n",
+                    "  }\n",
+                    "}\n",
+                ),
+            ),
+        ]);
+        assert_eq!(
+            compiled_query.iterations, 2,
+            "cross-page heading query with pass-1 locations should converge in 2 passes, took {}",
+            compiled_query.iterations
+        );
+        let main = doc_html(&outputs_query, "index.html");
+        assert!(
+            main.contains("/index.html:1|") && main.contains("/other/index.html:2|"),
+            "{main}"
+        );
+
+        // Relocation to an inline document's `document.location(child)` resolves
+        // `document.location()` and `document.url()` to the child, never the caller.
+        let (_, outputs_reloc) = compile_raw_project(&[(
+            "content/main.typ",
+            concat!(
+                "#let child = document(output: \"child.html\")[= Child]\n",
+                "#context {\n",
+                "  let loc = document.location(child)\n",
+                "  if loc != none {\n",
+                "    counter(\"reloc\").display(\n",
+                "      _ => {\n",
+                "        assert.eq(document.location(), loc)\n",
+                "        [CHILD_URL:#document.url()]\n",
+                "      },\n",
+                "      at: loc,\n",
+                "    )\n",
+                "  }\n",
+                "}\n",
+            ),
+        )]);
+        let reloc_main = doc_html(&outputs_reloc, "index.html");
+        assert!(
+            reloc_main.contains("CHILD_URL:https://example.com/child.html"),
+            "relocation to inline document location failed:\n{reloc_main}"
+        );
     }
 
     #[test]
@@ -1916,6 +2104,7 @@ mod tests {
                     "    counter(\"reloc\").display(\n",
                     "      _ => {\n",
                     "        let b = document.body()\n",
+                    "        assert.eq(document.location(), document.location(\"/other/index.html\"))\n",
                     "        [RELOC_URL:#document.url()|RELOC_SRC:#document.source()|RELOC_BODY:#if b != none { plain-text(b).trim() }]\n",
                     "      },\n",
                     "      at: <other-page>,\n",
@@ -2176,7 +2365,40 @@ mod tests {
         }
         .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track());
         assert_eq!(body_a, Some(typst::text::TextElem::packed("body-A1")));
-        // Without `fallback_output` (harvest_metadata), both stay pending/none.
+        let loc_a = DocumentLocationAtIntrospect {
+            location: loc,
+            fallback_output: Some("page-a/index.html".into()),
+        }
+        .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track());
+        assert_eq!(loc_a, Some(document_location_for("page-a/index.html")));
+        let constraint_loc = comemo::Constraint::new();
+        let loc_lookup = DocumentLocationIntrospect("page-a/index.html".into()).introspect(
+            &mut engine,
+            (&intro_v1 as &dyn Introspector).track_with(&constraint_loc),
+        );
+        assert_eq!(loc_lookup, Some(document_location_for("page-a/index.html")));
+        assert_eq!(
+            DocumentLocationIntrospect("absent.html".into())
+                .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track()),
+            None
+        );
+        assert!(
+            constraint_loc.validate(&intro_v2 as &dyn Introspector),
+            "changing unrelated pages should not invalidate DocumentLocationIntrospect"
+        );
+        assert!(
+            constraint_loc.validate(&intro_v3 as &dyn Introspector),
+            "changing target page metadata/body should not invalidate DocumentLocationIntrospect"
+        );
+        let intro_without_a = build_intro(
+            &[make_doc("page-b/index.html", "B1")],
+            std::slice::from_ref(&inline_a),
+        );
+        assert!(
+            !constraint_loc.validate(&intro_without_a as &dyn Introspector),
+            "removing the target page must invalidate DocumentLocationIntrospect"
+        );
+        // Without `fallback_output` (harvest_metadata), all three stay pending/none.
         assert!(
             DocumentAtIntrospect {
                 location: loc,
@@ -2187,6 +2409,14 @@ mod tests {
         );
         assert!(
             DocumentBodyAtIntrospect {
+                location: loc,
+                fallback_output: None,
+            }
+            .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track())
+            .is_none()
+        );
+        assert!(
+            DocumentLocationAtIntrospect {
                 location: loc,
                 fallback_output: None,
             }
@@ -2219,6 +2449,26 @@ mod tests {
         assert!(
             !constraint_inline.validate(&intro_v3 as &dyn Introspector),
             "changing the target inline page should invalidate ResolvedDocumentIntrospect"
+        );
+
+        let constraint_inline_loc = comemo::Constraint::new();
+        let loc_ia = ResolvedDocumentLocationIntrospect(inline_a.clone()).introspect(
+            &mut engine,
+            (&intro_v1 as &dyn Introspector).track_with(&constraint_inline_loc),
+        );
+        assert_eq!(loc_ia, Some(document_location_for("inline-a.html")));
+        assert!(
+            constraint_inline_loc.validate(&intro_v2 as &dyn Introspector),
+            "changing unrelated pages should not invalidate ResolvedDocumentLocationIntrospect"
+        );
+        assert!(
+            constraint_inline_loc.validate(&intro_v3 as &dyn Introspector),
+            "changing inline target metadata/body should not invalidate ResolvedDocumentLocationIntrospect"
+        );
+        let intro_without_inline_a = build_intro(&[make_doc("page-a/index.html", "A1")], &[]);
+        assert!(
+            !constraint_inline_loc.validate(&intro_without_inline_a as &dyn Introspector),
+            "removing inline target must invalidate ResolvedDocumentLocationIntrospect"
         );
 
         // 3. File pages take precedence over inline pages on key collision.

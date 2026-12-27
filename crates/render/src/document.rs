@@ -13,10 +13,7 @@ use typst::foundations::{
     IntoValue as _, NativeElement as _, Packed, Scope, Settable, ShowFn, Smart, Str, StyleChain,
     Value, cast, elem, func, scope,
 };
-use typst::introspection::{
-    DocumentIntrospection, History, Introspect, Introspector, Location, QueryFirstIntrospection,
-};
-use typst::model::DocumentElem;
+use typst::introspection::{History, Introspect, Introspector, Location};
 use typst::syntax::{FileId, Span, VirtualRoot};
 
 use crate::redirect::{Redirect, RedirectStatus};
@@ -422,7 +419,10 @@ impl TwylaDocument {
     ///
     /// - `document.location()`: the current enclosing bundle document's
     ///   `location`, usable directly with
-    ///   `query(selector(heading).within(document.location()))`.
+    ///   `query(selector(heading).within(document.location()))`. Outside a
+    ///   bundle page (such as standalone `--test-examples` snippets), returns a
+    ///   non-matching placeholder location so `within(..)` still compiles and
+    ///   yields an empty query.
     /// - `document.location(dict)`: looks up a page from a
     ///   #link(<documents>)[`documents()`] dictionary (via its `output` path),
     ///   returning `none` if no page has that output.
@@ -430,7 +430,8 @@ impl TwylaDocument {
     ///   (leading `/` optional, e.g. `"/blog/post/index.html"`), returning
     ///   `none` if no page has that output.
     /// - `document.location(doc)`: looks up an inline `document(..)[..]`
-    ///   element and registers it for emission.
+    ///   element and registers it for emission, returning `none` if no emitted
+    ///   page matches (e.g. on pass 1 before discovery or outside a bundle).
     ///
     /// ```example
     /// #context {
@@ -450,37 +451,33 @@ impl TwylaDocument {
         #[default]
         target: Option<DocumentTarget>,
     ) -> SourceResult<Option<Location>> {
-        let output = match target {
+        let styles = context.styles().at(span)?;
+        match target {
             None => {
-                let here = context.location().at(span)?;
-                // On the first pass there is no bundle yet. Keep within()
-                // usable while the tracked lookup settles.
-                return Ok(Some(
+                let location = context.location().at(span)?;
+                let fallback_output = styles.get_cloned(TwylaCurrentDocument::output);
+                Ok(Some(
                     engine
-                        .introspect(DocumentIntrospection(here, span))
-                        .unwrap_or(here),
-                ));
+                        .introspect(DocumentLocationAtIntrospect {
+                            location,
+                            fallback_output,
+                        })
+                        .unwrap_or_else(pending_document_location),
+                ))
             }
-            Some(DocumentTarget::Dict(dict)) => dictionary_output(&dict, span, "`output`")?,
-            Some(DocumentTarget::Path(path)) => path.trim_start_matches('/').to_string(),
+            Some(DocumentTarget::Dict(dict)) => {
+                let key = dictionary_output(&dict, span, "`output`")?;
+                Ok(engine.introspect(DocumentLocationIntrospect(key)))
+            }
+            Some(DocumentTarget::Path(path)) => {
+                let key = path.trim_start_matches('/').to_string();
+                Ok(engine.introspect(DocumentLocationIntrospect(key)))
+            }
             Some(DocumentTarget::Elem(content)) => {
-                let doc = request_element(engine, context.styles().at(span)?, &content, span)?;
-                let output = doc.output.clone();
-                engine.introspect(ResolvedDocumentIntrospect(doc));
-                output
+                let doc = request_element(engine, styles, &content, span)?;
+                Ok(engine.introspect(ResolvedDocumentLocationIntrospect(doc)))
             }
-        };
-        let elem = DocumentElem::ELEM;
-        let selector = elem.where_(
-            [(
-                elem.field_id("path").unwrap(),
-                eco_format!("/{output}").into_value(),
-            )]
-            .into(),
-        );
-        Ok(engine
-            .introspect(QueryFirstIntrospection(selector, span))
-            .and_then(|doc| doc.location()))
+        }
     }
 
     /// Returns a page's raw evaluated Typst `content` body, or `none` if no
@@ -756,6 +753,15 @@ fn parent_dir(output: &str) -> &str {
 /// would signal that injection regressed.
 const DOC_PENDING: &str = "/__twyla-doc-pending__";
 
+/// Placeholder returned by `document.location()` when no current-page output is
+/// on the chain (the discarded metadata-harvest render or standalone doc
+/// examples). Distinct from every real page's [`document_location_for`] and
+/// from `here()`, so `selector(..).within(document.location())` compiles
+/// cleanly while matching nothing.
+fn pending_document_location() -> Location {
+    Location::new(typst_utils::hash128(&"__twyla_doc_loc_pending__"))
+}
+
 /// Internal host carrying the current page's resolved bundle output path
 /// (normalized, no leading slash) on the style chain, injected by
 /// [`crate::compile`] via `metadata_styles`. Not user-constructible and not
@@ -811,6 +817,103 @@ pub fn document_meta_key(output: &str) -> u128 {
 /// keyed by its normalized (no-leading-slash) bundle output path.
 pub fn document_body_key(output: &str) -> u128 {
     typst_utils::hash128(&("__twyla_doc_body__", output.trim_start_matches('/')))
+}
+
+/// Introspector value key for whether a page exists at a normalized
+/// (no-leading-slash) bundle output path, tracked independently from its
+/// metadata dictionary and raw body.
+pub fn document_location_key(output: &str) -> u128 {
+    typst_utils::hash128(&("__twyla_doc_loc_key__", output.trim_start_matches('/')))
+}
+
+/// Deterministic [`Location`] pre-assigned to each page's native
+/// `DocumentElem` (in [`crate::compile`]), keyed by its normalized
+/// (no-leading-slash) bundle output path.
+pub fn document_location_for(output: &str) -> Location {
+    Location::new(typst_utils::hash128(&(
+        "__twyla_doc_loc__",
+        output.trim_start_matches('/'),
+    )))
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct DocumentLocationIntrospect(pub String);
+
+impl Introspect for DocumentLocationIntrospect {
+    type Output = Option<Location>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        introspector
+            .value(document_location_key(&self.0))
+            .is_some()
+            .then(|| document_location_for(&self.0))
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "page location did not stabilize").with_hint(
+            eco_format!(
+                "`document.location(\"/{}\")` resolves differently each pass",
+                self.0.trim_start_matches('/')
+            ),
+        )
+    }
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct ResolvedDocumentLocationIntrospect(pub ResolvedDocument);
+
+impl Introspect for ResolvedDocumentLocationIntrospect {
+    type Output = Option<Location>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        introspector
+            .value(document_location_key(&self.0.output))
+            .is_some()
+            .then(|| document_location_for(&self.0.output))
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(self.0.body.span(), "this page's location did not stabilize")
+            .with_hint("its `document(..)` output resolves differently each pass")
+    }
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct DocumentLocationAtIntrospect {
+    pub location: Location,
+    /// Enclosing page's normalized output path (from
+    /// [`TwylaCurrentDocument::output`]), used on the first pass when
+    /// `introspector.document(location)` is not yet populated. Checking
+    /// `introspector.document(location)` first preserves explicitly relocated
+    /// contexts (e.g. `counter.display(..., at: <other-page>)`).
+    pub fallback_output: Option<EcoString>,
+}
+
+impl Introspect for DocumentLocationAtIntrospect {
+    type Output = Option<Location>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        introspector
+            .document(self.location)
+            .or_else(|| self.fallback_output.as_deref().map(document_location_for))
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "this page's location did not stabilize")
+            .with_hint("`document.location()` for the current page resolves differently each pass")
+    }
 }
 
 #[derive(Clone, PartialEq, Hash, Debug)]
