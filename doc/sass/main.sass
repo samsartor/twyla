@@ -545,6 +545,15 @@ code, pre, .type, .signature, .param-name, .param-default
 .prose .hero-button
   color: var(--bg)
 
+.hero-button-secondary
+  background: var(--bg)
+  box-shadow: .32rem .32rem 0 var(--accent)
+  &:hover
+    box-shadow: .16rem .16rem 0 var(--accent)
+
+.prose .hero-button-secondary
+  color: var(--fg)
+
 .hero-link
   color: var(--accent)
   font-family: 'Iosevka Web', monospace
@@ -1127,3 +1136,268 @@ pre.specimen-code
     margin-top: 4rem
   .prose .ref-item
     margin-top: 3.45rem
+
+// ── Cookbook workbench ─────────────────────────────────────────────────────
+
+body.cookbook-app-body
+  height: 100vh
+  height: 100dvh
+  display: flex
+  flex-direction: column
+  overflow: hidden
+  .site-header
+    position: static
+    flex: 0 0 auto
+    padding: .55rem 1.15rem
+
+.cookbook-app
+  flex: 1 1 auto
+  min-height: 0
+  width: 100%
+  display: grid
+  grid-template-columns: 12.25rem minmax(0, 1fr)
+  overflow: hidden
+
+.cookbook-sidebar
+  position: static
+  max-height: none
+  height: 100%
+  overflow-y: auto
+  padding: .9rem .9rem 1.5rem
+  border-right: 1px solid var(--border)
+  background: var(--bg)
+  font-size: .84rem
+  .toc-title
+    margin-bottom: .55rem
+    font-size: .92rem
+  .toc-group
+    margin-top: .85rem
+    &:first-of-type
+      margin-top: .2rem
+  .toc-group-title
+    font-size: .68rem
+    margin-bottom: .25rem
+  li
+    margin: .14rem 0
+
+.cookbook-main
+  display: flex
+  flex-direction: column
+  min-width: 0
+  min-height: 0
+  height: 100%
+  overflow: hidden
+
+.cookbook-main > .page-head
+  flex: 0 0 auto
+  align-items: center
+  margin: 0
+  padding: .6rem 1.1rem .18rem
+  background: var(--panel)
+  h1
+    margin: 0
+    font-size: 1.12rem
+    line-height: 1.25
+    letter-spacing: -.025em
+    &::after
+      display: none
+  a.page-source-link
+    width: 1.75rem
+    height: 1.75rem
+    margin-top: 0
+    box-shadow: none
+    &:hover
+      transform: none
+      box-shadow: none
+
+.cookbook-intro
+  flex: 0 0 auto
+  margin: 0
+  padding: 0 1.1rem .6rem
+  background: var(--panel)
+  border-bottom: 1px solid var(--border)
+
+.cookbook-summary
+  margin: 0
+  color: var(--fg)
+  font-size: .86rem
+  line-height: 1.45
+
+.cookbook-inspiration
+  margin: .18rem 0 0
+  color: var(--muted)
+  font-size: .78rem
+  line-height: 1.35
+
+.cookbook-inspiration-label
+  font-family: 'Iosevka Web', ui-monospace, monospace
+  font-size: .72rem
+  text-transform: uppercase
+  letter-spacing: .04em
+  color: var(--muted)
+
+.cookbook-workbench
+  flex: 1 1 auto
+  min-height: 0
+  display: flex
+  flex-direction: column
+  margin: 0
+  background: var(--bench)
+  border: none
+  border-radius: 0
+  box-shadow: none
+  overflow: hidden
+
+.cookbook-tabs
+  flex: 0 0 auto
+  display: flex
+  align-items: stretch
+  gap: 0
+  background: #141817
+  border-bottom: 1px solid #2c3531
+
+.cookbook-tabs-files
+  display: flex
+  align-items: stretch
+  flex: 1 1 auto
+  min-width: 0
+  overflow-x: auto
+  scrollbar-width: thin
+
+.cookbook-tab
+  position: relative
+  display: inline-flex
+  align-items: center
+  gap: .42rem
+  flex: 0 0 auto
+  padding: .58rem .88rem
+  border: none
+  border-right: 1px solid #222926
+  background: transparent
+  color: #8f9b93
+  font-family: 'Iosevka Web', ui-monospace, monospace
+  font-size: .75rem
+  line-height: 1.2
+  white-space: nowrap
+  cursor: pointer
+  transition: color .12s ease, background .12s ease
+  &:hover
+    color: #e8ece7
+    background: #1b211f
+  &:focus-visible
+    outline: 2px solid var(--accent)
+    outline-offset: -2px
+  &.is-active
+    color: #f3f6f2
+    background: var(--bench)
+    &::after
+      content: ""
+      position: absolute
+      left: 0
+      right: 0
+      bottom: -1px
+      height: 2px
+      background: var(--accent)
+
+.cookbook-tab-preview
+  margin-left: auto
+  border-right: none
+  border-left: 1px solid #2c3531
+  color: #8ed8d3
+  font-weight: 600
+  &.is-active
+    color: #70d5be
+    &::after
+      background: var(--copper)
+
+.cookbook-tab-favicon
+  display: block
+  width: 16px
+  height: 16px
+  border-radius: 3px
+  object-fit: contain
+  flex-shrink: 0
+
+.cookbook-tab-eye
+  display: block
+  flex-shrink: 0
+
+.cookbook-panels
+  flex: 1 1 auto
+  min-height: 0
+  display: flex
+  flex-direction: column
+
+.cookbook-panel
+  flex: 1 1 auto
+  min-height: 0
+  display: flex
+  flex-direction: column
+  &[hidden]
+    display: none
+
+.cookbook-panel-code
+  background: var(--bench)
+  overflow: auto
+  pre
+    margin: 0
+    padding: 1.05rem 1.2rem
+    border: 0
+    border-radius: 0
+    box-shadow: none
+    background: transparent
+    overflow: visible
+    font-size: .84rem
+    line-height: 1.55
+
+.cookbook-browser
+  flex: 1 1 auto
+  min-height: 0
+  background: #ffffff
+  overflow: hidden
+  iframe
+    display: block
+    width: 100%
+    height: 100%
+    min-height: 0
+    border: none
+
+.cookbook-preview-bar
+  flex: 0 0 auto
+  display: flex
+  align-items: center
+  justify-content: space-between
+  gap: .75rem
+  padding: .36rem .9rem
+  background: #141817
+  border-top: 1px solid #262d2a
+  font-family: 'Iosevka Web', ui-monospace, monospace
+  font-size: .72rem
+
+.cookbook-preview-path
+  color: #7f8b83
+
+.prose a.cookbook-open-link
+  color: #70d5be
+  text-decoration: none
+  &:hover
+    text-decoration: underline
+
+@media (max-width: 52rem)
+  body.cookbook-app-body
+    height: auto
+    overflow: auto
+  .cookbook-app
+    grid-template-columns: 1fr
+    overflow: visible
+  .cookbook-sidebar
+    height: auto
+    border-right: none
+    border-bottom: 1px solid var(--border)
+    padding: .75rem 1rem
+  .cookbook-main
+    height: auto
+    overflow: visible
+  .cookbook-browser
+    height: 65vh
+    min-height: 24rem
