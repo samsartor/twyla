@@ -10,10 +10,23 @@ Typst is particularly good for collaborating with agents. You write all the pros
 
 ## Installing
 
-Your best option (for now) is to compile Twyla from source:
+On x86\_64 Linux, you can grab the latest static binary directly from the [GitHub releases](https://github.com/samsartor/twyla/releases/tag/latest):
 
+```sh
+curl -fsSL https://github.com/samsartor/twyla/releases/download/latest/twyla-x86_64-unknown-linux-musl.tar.gz \
+  | tar -xz -C ~/.local/bin
 ```
-cargo install --git https://github.com/samsartor/twyla
+
+If you use [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall), it will download the prebuilt binary when available and fall back to compiling from source on other platforms:
+
+```sh
+cargo binstall --git https://github.com/samsartor/twyla twyla
+```
+
+Or compile Twyla directly from source with Cargo:
+
+```sh
+cargo install --git https://github.com/samsartor/twyla --locked
 ```
 
 ## Getting Started

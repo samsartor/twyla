@@ -148,6 +148,12 @@ tempfile = "3"
 name = "twyla"
 version.workspace = true
 edition.workspace = true
+repository = "https://github.com/samsartor/twyla"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/latest/{ name }-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
 
 [dependencies]
 clap.workspace = true
