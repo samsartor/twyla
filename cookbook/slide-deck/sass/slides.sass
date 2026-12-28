@@ -1,0 +1,375 @@
+// Responsive full-viewport slide deck styling tuned for both iframe previews
+// (~800x540) and widescreen projectors.
+
+:root
+	color-scheme: light dark
+	--bg:         light-dark(#faf8f4, #14171a)
+	--surface:    light-dark(#ffffff, #1d2227)
+	--panel:      light-dark(#f1ede4, #242b31)
+	--fg:         light-dark(#1c242b, #edf1f5)
+	--muted:      light-dark(#5b6670, #98a4b0)
+	--border:     light-dark(#dfd8cb, #303942)
+	--accent:     light-dark(#0f766e, #2dd4bf)
+	--accent-soft: light-dark(#e6f4f1, #13312f)
+	--warm:       light-dark(#b45309, #f59e0b)
+	--sans:       -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif
+	--mono:       ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+
+*
+	box-sizing: border-box
+
+html, body
+	margin: 0
+	height: 100%
+	overflow: hidden
+	background: var(--bg)
+	color: var(--fg)
+	font-family: var(--sans)
+	-webkit-font-smoothing: antialiased
+
+.deck
+	position: relative
+	width: 100%
+	height: 100vh
+	height: 100dvh
+	display: flex
+	flex-direction: column
+	overflow: hidden
+	font-size: clamp(14px, 2vw, 21px)
+	line-height: 1.48
+
+.deck-stage
+	position: relative
+	flex: 1
+	min-height: 0
+
+.slide
+	position: absolute
+	inset: 0
+	display: flex
+	flex-direction: column
+	padding: clamp(1.3rem, 5vh, 3rem) clamp(1.8rem, 6vw, 4.2rem) clamp(2.8rem, 8vh, 4rem)
+	background: var(--bg)
+	overflow: hidden
+	opacity: 0
+	visibility: hidden
+	z-index: 0
+	transition: opacity 0.25s ease
+
+	&.is-active
+		opacity: 1
+		visibility: visible
+		z-index: 2
+
+	&.is-prev
+		opacity: 1
+		visibility: visible
+		z-index: 1
+		transition: none
+
+	h1
+		font-size: clamp(1.9rem, 4.4vw, 3.2rem)
+		line-height: 1.08
+		letter-spacing: -0.03em
+		margin: 0.25em 0 0.35em
+
+	h2
+		font-size: clamp(1.35rem, 2.8vw, 2.05rem)
+		line-height: 1.18
+		letter-spacing: -0.02em
+		margin: 0 0 0.55em
+
+	h3
+		font-size: 1.05em
+		line-height: 1.25
+		margin: 0 0 0.3em
+
+	p
+		margin: 0.35em 0
+
+	ul
+		margin: 0.45em 0 0
+		padding-left: 1.2em
+
+	li
+		margin: 0.28em 0
+
+	code
+		font-family: var(--mono)
+		font-size: 0.86em
+		padding: 0.08em 0.35em
+		border-radius: 0.3rem
+		background: var(--panel)
+		border: 1px solid var(--border)
+
+// ── Title slide ───────────────────────────────────────────────────────────────
+
+.title-slide
+	margin: auto 0
+	max-width: 38rem
+
+.eyebrow
+	display: inline-block
+	font-family: var(--mono)
+	font-size: 0.72em
+	font-weight: 600
+	letter-spacing: 0.08em
+	text-transform: uppercase
+	color: var(--accent)
+	background: var(--accent-soft)
+	padding: 0.28em 0.7em
+	border-radius: 999px
+	margin-bottom: 0.75em
+
+.subtitle
+	font-size: 1.12em
+	color: var(--muted)
+	max-width: 32rem
+	margin-bottom: 1.5em
+
+.speaker-line
+	display: flex
+	flex-wrap: wrap
+	align-items: baseline
+	gap: 0.45rem 0.9rem
+	padding-top: 1rem
+	border-top: 1px solid var(--border)
+
+.speaker-name
+	font-weight: 700
+
+.speaker-affil
+	font-size: 0.88em
+	color: var(--muted)
+
+// ── Step reveal slide ─────────────────────────────────────────────────────────
+
+.slide-header
+	display: flex
+	align-items: center
+	justify-content: space-between
+	gap: 1rem
+	margin-bottom: 0.35em
+
+	h2
+		margin: 0
+
+.step-pill
+	font-family: var(--mono)
+	font-size: 0.72em
+	font-weight: 600
+	color: var(--accent)
+	background: var(--accent-soft)
+	padding: 0.25em 0.65em
+	border-radius: 999px
+	white-space: nowrap
+
+.lead
+	color: var(--muted)
+	margin-bottom: 1em
+
+.step-grid
+	display: grid
+	grid-template-columns: repeat(3, minmax(0, 1fr))
+	gap: 0.9rem
+	margin-top: 0.2rem
+
+.step-card
+	background: var(--surface)
+	border: 1px solid var(--border)
+	border-radius: 0.75rem
+	padding: 0.95rem 1rem
+	transition: opacity 0.25s ease, transform 0.25s ease
+
+	p
+		font-size: 0.85em
+		color: var(--muted)
+		margin: 0
+
+	&.is-hidden
+		opacity: 0.14
+		transform: translateY(4px)
+
+	&.is-visible
+		opacity: 1
+		transform: translateY(0)
+
+.step-num
+	display: inline-block
+	font-family: var(--mono)
+	font-size: 0.76em
+	font-weight: 700
+	color: var(--warm)
+	margin-bottom: 0.35rem
+
+// ── Side-by-side + math + diagram ─────────────────────────────────────────────
+
+.side-by-side
+	display: grid
+	gap: clamp(1rem, 2.5vw, 2rem)
+	align-items: center
+	flex: 1
+	min-height: 0
+
+.side-col
+	min-width: 0
+
+.math-block
+	display: flex
+	justify-content: center
+	padding: 0.45rem 0.75rem
+	margin: 0.5rem 0
+	border-radius: 0.55rem
+	background: #fdfcf9
+	border: 1px solid var(--border)
+
+	svg
+		max-width: 100%
+		height: auto
+
+.diagram-card
+	background: #fcfaf5
+	border: 1px solid var(--border)
+	border-radius: 0.85rem
+	padding: 0.8rem 0.9rem 0.6rem
+	text-align: center
+
+	svg
+		display: block
+		width: 100%
+		max-height: 46vh
+		height: auto
+		margin: 0 auto
+
+.diagram-caption
+	margin-top: 0.45rem
+	font-size: 0.74em
+	color: #5b6670
+
+// ── Section divider ───────────────────────────────────────────────────────────
+
+.section-divider
+	display: flex
+	flex: 1
+	align-items: center
+	justify-content: center
+	text-align: center
+
+.section-inner
+	max-width: 34rem
+
+	h1
+		margin: 0.15em 0 0.25em
+		padding-bottom: 0.25em
+		border-bottom: 4px solid var(--accent)
+
+.section-sub
+	font-size: 1.02em
+	color: var(--muted)
+
+// ── Closing slide ─────────────────────────────────────────────────────────────
+
+.takeaway-list
+	display: flex
+	flex-direction: column
+	gap: 0.65rem
+	margin-top: 0.35rem
+
+.takeaway
+	display: flex
+	align-items: flex-start
+	gap: 0.85rem
+	background: var(--surface)
+	border: 1px solid var(--border)
+	border-radius: 0.7rem
+	padding: 0.7rem 0.95rem
+	font-size: 0.9em
+
+.takeaway-tag
+	flex: none
+	width: 1.65rem
+	height: 1.65rem
+	display: grid
+	place-items: center
+	border-radius: 999px
+	background: var(--accent)
+	color: #ffffff
+	font-family: var(--mono)
+	font-size: 0.8em
+	font-weight: 700
+
+.closing-note
+	margin-top: 0.9rem
+	font-size: 0.84em
+	color: var(--muted)
+
+.postscript
+	margin-top: auto
+	padding-top: 0.65rem
+	font-size: 0.72em
+	color: var(--muted)
+
+// ── Progress bar & HUD ────────────────────────────────────────────────────────
+
+.deck-progress
+	position: absolute
+	left: 0
+	right: 0
+	bottom: 0
+	height: 4px
+	background: var(--border)
+	z-index: 10
+
+.deck-progress-fill
+	height: 100%
+	width: 0%
+	background: var(--accent)
+	transition: width 0.25s ease
+
+.deck-hud
+	position: absolute
+	right: 1rem
+	bottom: 0.85rem
+	z-index: 10
+	display: flex
+	align-items: center
+	gap: 0.4rem
+	padding: 0.25rem 0.4rem
+	border-radius: 0.55rem
+	background: color-mix(in srgb, var(--surface) 88%, transparent)
+	border: 1px solid var(--border)
+	backdrop-filter: blur(6px)
+	font-size: 0.8rem
+
+.deck-counter
+	font-family: var(--mono)
+	font-variant-numeric: tabular-nums
+	color: var(--muted)
+	min-width: 3.4em
+	text-align: center
+
+.deck-btn
+	appearance: none
+	background: transparent
+	border: 1px solid var(--border)
+	border-radius: 0.35rem
+	color: var(--fg)
+	cursor: pointer
+	font-size: 0.95rem
+	line-height: 1
+	padding: 0.2rem 0.5rem
+	transition: border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease
+
+	&:hover:not(:disabled)
+		border-color: var(--accent)
+		color: var(--accent)
+
+	&:disabled
+		opacity: 0.35
+		cursor: default
+
+@media (max-width: 680px)
+	.step-grid
+		grid-template-columns: 1fr
+	.side-by-side
+		grid-template-columns: 1fr !important

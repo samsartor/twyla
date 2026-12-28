@@ -1,0 +1,13 @@
+month,season,temp_c,rain_mm,sun_hrs,wind_kph
+Jan,Winter,2.4,118,68,31.2
+Feb,Winter,3.1,94,89,28.5
+Mar,Spring,6.8,82,134,25.0
+Apr,Spring,10.4,64,178,21.4
+May,Spring,14.6,52,224,18.2
+Jun,Summer,18.9,41,256,16.5
+Jul,Summer,21.4,36,271,15.8
+Aug,Summer,20.8,48,249,17.1
+Sep,Autumn,16.2,76,182,20.6
+Oct,Autumn,11.3,112,121,24.8
+Nov,Autumn,6.4,134,79,29.4
+Dec,Winter,3.5,126,58,32.6

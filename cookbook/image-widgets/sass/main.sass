@@ -1,0 +1,261 @@
+// Gallery styling for Before/After comparison sliders and snap-scroll carousels.
+
+:root
+	color-scheme: light dark
+	--bg:         light-dark(#f8f6f2, #131619)
+	--surface:    light-dark(#ffffff, #1b2025)
+	--panel:      light-dark(#efeae1, #242a31)
+	--fg:         light-dark(#1d2329, #eef2f6)
+	--muted:      light-dark(#5b6570, #9aa5b1)
+	--border:     light-dark(#ddd5c8, #2f3842)
+	--accent:     light-dark(#9a5b13, #eab308)
+	--accent-soft: light-dark(#f9eedc, #312714)
+	--sans:       -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif
+	--mono:       ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+
+*
+	box-sizing: border-box
+
+html, body
+	margin: 0
+	background: var(--bg)
+	color: var(--fg)
+	font-family: var(--sans)
+	line-height: 1.55
+	-webkit-font-smoothing: antialiased
+
+.gallery
+	max-width: 46rem
+	margin: 0 auto
+	padding: 1.5rem 1.25rem 2.75rem
+
+.page-header
+	margin-bottom: 1.5rem
+
+	p:first-child
+		margin: 0
+
+	h1
+		font-size: clamp(1.45rem, 3vw, 2rem)
+		letter-spacing: -0.025em
+		line-height: 1.15
+		margin: 0.35rem 0 0.5rem
+
+.eyebrow
+	display: inline-block
+	font-family: var(--mono)
+	font-size: 0.72rem
+	font-weight: 600
+	letter-spacing: 0.08em
+	text-transform: uppercase
+	color: var(--accent)
+	background: var(--accent-soft)
+	padding: 0.22rem 0.65rem
+	border-radius: 999px
+
+.lead
+	margin: 0
+	font-size: 0.94rem
+	color: var(--muted)
+
+h2
+	font-size: 1.12rem
+	letter-spacing: -0.015em
+	margin: 1.85rem 0 0.65rem
+
+p
+	margin: 0 0 0.85rem
+	font-size: 0.92rem
+	color: var(--muted)
+
+code
+	font-family: var(--mono)
+	font-size: 0.85em
+	padding: 0.08em 0.32em
+	border-radius: 0.28rem
+	background: var(--panel)
+	border: 1px solid var(--border)
+	color: var(--fg)
+
+// ── Before / After comparison slider ──────────────────────────────────────────
+
+.imgcmp
+	margin: 0
+	background: var(--surface)
+	border: 1px solid var(--border)
+	border-radius: 0.85rem
+	overflow: hidden
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.06)
+
+.imgcmp-stage
+	position: relative
+	aspect-ratio: 16 / 10
+	width: 100%
+	overflow: hidden
+	cursor: ew-resize
+	user-select: none
+	touch-action: pan-y
+	outline: none
+
+	&:focus-visible
+		box-shadow: inset 0 0 0 3px var(--accent)
+
+.imgcmp-layer
+	position: absolute
+	inset: 0
+
+	img
+		display: block
+		width: 100%
+		height: 100%
+		object-fit: cover
+		pointer-events: none
+		user-select: none
+
+.imgcmp-before
+	clip-path: inset(0 calc(100% - var(--x, 50%)) 0 0)
+
+.imgcmp-badge
+	position: absolute
+	top: 0.65rem
+	z-index: 3
+	padding: 0.2rem 0.55rem
+	border-radius: 999px
+	font-family: var(--mono)
+	font-size: 0.72rem
+	font-weight: 600
+	letter-spacing: 0.03em
+	color: #ffffff
+	background: rgba(17, 24, 39, 0.68)
+	backdrop-filter: blur(4px)
+	pointer-events: none
+
+	&.is-left
+		left: 0.65rem
+
+	&.is-right
+		right: 0.65rem
+
+.imgcmp-divider
+	position: absolute
+	top: 0
+	bottom: 0
+	left: var(--x, 50%)
+	z-index: 4
+	width: 2px
+	transform: translateX(-1px)
+	background: rgba(255, 255, 255, 0.92)
+	box-shadow: 0 0 10px rgba(0, 0, 0, 0.45)
+	pointer-events: none
+
+.imgcmp-handle
+	position: absolute
+	top: 50%
+	left: 50%
+	transform: translate(-50%, -50%)
+	width: 2.35rem
+	height: 2.35rem
+	display: grid
+	place-items: center
+	border-radius: 999px
+	background: #ffffff
+	color: #1c242b
+	font-size: 0.78rem
+	font-weight: 700
+	letter-spacing: -0.05em
+	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35)
+	transition: transform 0.15s ease
+
+.imgcmp-stage.is-dragging .imgcmp-handle
+	transform: translate(-50%, -50%) scale(1.1)
+
+.imgcmp-caption
+	padding: 0.7rem 0.95rem
+	font-size: 0.84rem
+	color: var(--muted)
+	border-top: 1px solid var(--border)
+
+	strong
+		color: var(--fg)
+
+// ── Composable snap-scroll carousel ───────────────────────────────────────────
+
+.carousel
+	display: flex
+	flex-direction: column
+	gap: 0.7rem
+
+.carousel-viewport
+	overflow: hidden
+	border-radius: 0.85rem
+
+.carousel-track
+	display: flex
+	overflow-x: auto
+	scroll-snap-type: x mandatory
+	scroll-behavior: smooth
+	scrollbar-width: none
+
+	&::-webkit-scrollbar
+		display: none
+
+.carousel-slide
+	flex: 0 0 100%
+	min-width: 100%
+	scroll-snap-align: start
+
+.carousel-bar
+	display: flex
+	align-items: center
+	justify-content: space-between
+	gap: 0.75rem
+	padding: 0.35rem 0.45rem
+	background: var(--surface)
+	border: 1px solid var(--border)
+	border-radius: 0.65rem
+
+.carousel-btn
+	appearance: none
+	background: transparent
+	border: 1px solid var(--border)
+	border-radius: 0.45rem
+	color: var(--fg)
+	font-size: 0.82rem
+	font-weight: 600
+	padding: 0.32rem 0.7rem
+	cursor: pointer
+	transition: border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease
+
+	&:hover:not(:disabled)
+		border-color: var(--accent)
+		color: var(--accent)
+
+	&:disabled
+		opacity: 0.35
+		cursor: default
+
+.carousel-dots
+	display: flex
+	align-items: center
+	gap: 0.45rem
+
+.carousel-dot
+	appearance: none
+	width: 0.62rem
+	height: 0.62rem
+	padding: 0
+	border: none
+	border-radius: 999px
+	background: var(--border)
+	cursor: pointer
+	transition: background-color 0.15s ease, transform 0.15s ease
+
+	&.is-active
+		background: var(--accent)
+		transform: scale(1.25)
+
+.carousel-status
+	font-family: var(--mono)
+	font-size: 0.76rem
+	font-variant-numeric: tabular-nums
+	color: var(--muted)

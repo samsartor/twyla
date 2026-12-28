@@ -1,0 +1,240 @@
+$bg: #f8f9f8
+$surface: #ffffff
+$ink: #1c1917
+$muted: #57534e
+$line: #e4e4e0
+$accent: #0f766e
+$accent-soft: #f0fdfa
+
+*, *::before, *::after
+  box-sizing: border-box
+
+body
+  margin: 0
+  background: $bg
+  color: $ink
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif
+  font-size: 15px
+  line-height: 1.55
+  -webkit-font-smoothing: antialiased
+
+a
+  color: $accent
+  text-decoration: none
+
+  &:hover
+    text-decoration: underline
+
+code
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace
+  font-size: 0.88em
+  background: #efefec
+  padding: 0.12em 0.35em
+  border-radius: 4px
+
+.page
+  max-width: 780px
+  margin: 0 auto
+  padding: 2rem 1.25rem 1.5rem
+
+.hero
+  padding-bottom: 1.5rem
+  border-bottom: 1px solid $line
+
+.hero__top
+  display: flex
+  flex-wrap: wrap
+  align-items: flex-start
+  justify-content: space-between
+  gap: 1rem
+
+.hero__name
+  margin: 0
+  font-size: 1.85rem
+  line-height: 1.15
+  letter-spacing: -0.02em
+
+.hero__role
+  margin: 0.25rem 0 0
+  color: $accent
+  font-weight: 600
+  font-size: 0.95rem
+
+.hero__actions
+  display: flex
+  gap: 0.5rem
+  flex-wrap: wrap
+
+.btn
+  display: inline-flex
+  align-items: center
+  padding: 0.45rem 0.9rem
+  border-radius: 6px
+  border: 1px solid $line
+  background: $surface
+  color: $ink
+  font-size: 0.88rem
+  font-weight: 600
+  transition: border-color 0.15s, background 0.15s
+
+  &:hover
+    text-decoration: none
+    border-color: $accent
+    color: $accent
+
+.btn--primary
+  background: $accent
+  border-color: $accent
+  color: #ffffff
+
+  &:hover
+    background: #115e59
+    border-color: #115e59
+    color: #ffffff
+
+.hero__bio
+  margin: 0.9rem 0 0.65rem
+  max-width: 62ch
+  color: #292524
+
+.hero__links
+  display: flex
+  flex-wrap: wrap
+  gap: 0.5rem
+  font-size: 0.88rem
+  color: $muted
+
+.sep
+  color: #a8a29e
+
+.section
+  margin-top: 2rem
+
+.section__head
+  display: flex
+  align-items: baseline
+  justify-content: space-between
+  gap: 1rem
+
+.section__title
+  margin: 0 0 0.9rem
+  font-size: 0.82rem
+  font-weight: 700
+  text-transform: uppercase
+  letter-spacing: 0.08em
+  color: $muted
+
+.section__link
+  font-size: 0.85rem
+  font-weight: 600
+
+.cards
+  display: grid
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr))
+  gap: 0.9rem
+
+.card
+  display: flex
+  flex-direction: column
+  gap: 0.45rem
+  padding: 1rem 1.1rem
+  background: $surface
+  border: 1px solid $line
+  border-radius: 8px
+  color: $ink
+  transition: border-color 0.15s, box-shadow 0.15s
+
+  &:hover
+    text-decoration: none
+    border-color: $accent
+    box-shadow: 0 4px 14px rgba(15, 118, 110, 0.08)
+
+.card__head
+  display: flex
+  align-items: baseline
+  justify-content: space-between
+  gap: 0.5rem
+
+.card__title
+  font-weight: 700
+  font-size: 1rem
+  color: $ink
+
+.card__hint
+  font-size: 0.78rem
+  color: $accent
+  background: $accent-soft
+  padding: 0.1rem 0.45rem
+  border-radius: 999px
+  white-space: nowrap
+
+.card__text
+  margin: 0
+  font-size: 0.88rem
+  color: #44403c
+  flex: 1
+
+.card__meta
+  font-size: 0.78rem
+  color: $muted
+  margin-top: 0.2rem
+
+.roles
+  display: flex
+  flex-direction: column
+  gap: 0.85rem
+
+.role
+  padding: 0.95rem 1.1rem
+  background: $surface
+  border: 1px solid $line
+  border-radius: 8px
+
+.role__head
+  display: flex
+  flex-wrap: wrap
+  justify-content: space-between
+  align-items: baseline
+  gap: 0.25rem 0.75rem
+
+.role__org
+  color: $muted
+
+.role__meta
+  font-size: 0.82rem
+  color: $muted
+
+.role__text
+  margin: 0.4rem 0 0
+  font-size: 0.9rem
+  color: #44403c
+
+.preview__note
+  margin: -0.35rem 0 0.9rem
+  font-size: 0.88rem
+  color: $muted
+
+.preview
+  margin: 0
+  padding: 0.75rem
+  background: #ecece7
+  border: 1px solid $line
+  border-radius: 10px
+
+  img
+    display: block
+    width: 100%
+    max-width: 660px
+    height: auto
+    margin: 0 auto
+    border-radius: 4px
+    box-shadow: 0 8px 24px rgba(28, 25, 23, 0.12)
+
+.footer
+  max-width: 780px
+  margin: 1rem auto 0
+  padding: 1.25rem
+  border-top: 1px solid $line
+  font-size: 0.82rem
+  color: $muted
+  text-align: center

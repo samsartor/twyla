@@ -1,0 +1,164 @@
+// Lab-notebook stylesheet for Alder Creek Acoustics Lab.
+// Uses `:root { color-scheme: light dark }` + `light-dark(...)` alongside
+// explicit `[data-theme="light" | "dark"]` overrides so CSS swaps both UI
+// tokens and dual-compiled `.themed.--light` / `.themed.--dark` PNGs cleanly.
+
+:root
+  color-scheme: light dark
+  --bg:      light-dark(#f7f9fc, #0f1620)
+  --surface: light-dark(#ffffff, #151f2c)
+  --stage:   light-dark(#f2f6fa, #111a26)
+  --fg:      light-dark(#17212e, #e6edf5)
+  --muted:   light-dark(#566578, #8c9eb6)
+  --border:  light-dark(#d8e1ec, #263447)
+  --accent:  light-dark(#0f6cbd, #5cb8ff)
+
+:root[data-theme="light"]
+  color-scheme: light
+
+:root[data-theme="dark"]
+  color-scheme: dark
+
+// Swap pre-rendered light/dark PNGs via CSS alone.
+img.themed
+  max-width: 100%
+  height: auto
+  display: block
+  margin: 0 auto
+
+img.themed.--dark
+  display: none
+
+@media (prefers-color-scheme: dark)
+  :root:not([data-theme])
+    img.themed.--light
+      display: none
+    img.themed.--dark
+      display: block
+
+:root[data-theme="dark"]
+  img.themed.--light
+    display: none
+  img.themed.--dark
+    display: block
+
+:root[data-theme="light"]
+  img.themed.--light
+    display: block
+  img.themed.--dark
+    display: none
+
+*
+  box-sizing: border-box
+
+html, body
+  margin: 0
+  background: var(--bg)
+  color: var(--fg)
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif
+  font-size: 15.5px
+  line-height: 1.58
+
+.lab-header
+  position: sticky
+  top: 0
+  z-index: 10
+  display: flex
+  align-items: center
+  justify-content: space-between
+  gap: 1rem
+  padding: 0.75rem 1.5rem
+  background: var(--surface)
+  border-bottom: 1px solid var(--border)
+
+.lab-brand
+  display: flex
+  align-items: center
+  gap: 0.6rem
+
+.lab-code
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+  font-size: 0.76rem
+  font-weight: 700
+  padding: 0.16rem 0.45rem
+  border-radius: 5px
+  background: var(--stage)
+  border: 1px solid var(--border)
+  color: var(--accent)
+
+.lab-name
+  font-weight: 700
+  font-size: 0.98rem
+  letter-spacing: 0.01em
+
+.theme-toggle
+  appearance: none
+  background: var(--stage)
+  color: var(--fg)
+  border: 1px solid var(--border)
+  border-radius: 999px
+  padding: 0.35rem 0.85rem
+  font-size: 0.82rem
+  font-weight: 600
+  cursor: pointer
+  transition: border-color 120ms ease, color 120ms ease
+  &:hover
+    border-color: var(--accent)
+    color: var(--accent)
+
+.lab-note
+  max-width: 50rem
+  margin: 0 auto
+  padding: 1.4rem 1.5rem 1.8rem
+
+  h1
+    font-size: 1.48rem
+    line-height: 1.25
+    margin: 0 0 0.55rem
+
+  p
+    margin: 0 0 1rem
+
+  code
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+    font-size: 0.87em
+    background: var(--stage)
+    border: 1px solid var(--border)
+    padding: 0.1em 0.32em
+    border-radius: 4px
+
+.note-meta
+  font-size: 0.88rem
+  color: var(--muted)
+  padding: 0.65rem 0.9rem
+  background: var(--surface)
+  border: 1px solid var(--border)
+  border-left: 3px solid var(--accent)
+  border-radius: 8px
+
+.lab-figure
+  margin: 1.25rem 0 1.4rem
+  background: var(--surface)
+  border: 1px solid var(--border)
+  border-radius: 10px
+  overflow: hidden
+
+  figcaption
+    padding: 0.7rem 1rem
+    font-size: 0.86rem
+    color: var(--muted)
+    border-top: 1px solid var(--border)
+    strong
+      color: var(--fg)
+
+.figure-stage
+  padding: 0.95rem 0.9rem
+  background: var(--stage)
+
+.lab-footer
+  max-width: 50rem
+  margin: 0 auto
+  padding: 0.85rem 1.5rem 1.4rem
+  border-top: 1px solid var(--border)
+  font-size: 0.8rem
+  color: var(--muted)
