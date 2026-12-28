@@ -155,27 +155,28 @@ Twyla warns (`redirect-refresh`, `redirect-canonical`) if a redirecting page's
 template omits client-side fallback tags in `<head>`:
 
 #project-example(
-  [=== content/field-notes.typ],
-  ```example
-  #set document(
-    title: "Field Notes",
-    kind: "post",
-    redirect: "https://example.com/field-notes/",
-  )
-  ```,
-  [=== templates/lib.typ],
-  ```example
-  #let template(body, title: none, redirect: none) = html.html({
-    html.head({
-      if title != none { html.title(title) }
-      if redirect != none {
-        html.meta(http-equiv: "refresh", content: "0; url=" + redirect)
-        html.link(rel: "canonical", href: redirect)
-        html.meta(name: "robots", content: "noindex")
-      }
+  (
+    "content/field-notes.typ": ```typ
+    #set document(
+      title: "Field Notes",
+      kind: "post",
+      redirect: "https://example.com/field-notes/",
+    )
+    ```,
+    "templates/lib.typ": ```typ
+    #let template(body, title: none, redirect: none) = html.html({
+      html.head({
+        if title != none { html.title(title) }
+        if redirect != none {
+          html.meta(http-equiv: "refresh", content: "0; url=" + redirect)
+          html.link(rel: "canonical", href: redirect)
+          html.meta(name: "robots", content: "noindex")
+        }
+      })
+      html.body(body)
     })
-    html.body(body)
-  })
-  ```,
-  result: none,
+    ```,
+  ),
+  show-tree: false,
+  preview: false,
 )

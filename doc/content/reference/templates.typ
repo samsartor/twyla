@@ -87,34 +87,35 @@ them (`#template.note[...]`). Avoid `#import template: *`, because `lib.typ`'s
 `template` export shadows the global `template` module in that file.
 
 #project-example(
-  [=== templates/lib.typ],
-  ```typ
-  #let note(body) = html.aside(class: "note", body)
+  (
+    "templates/lib.typ": ```typ
+    #let note(body) = html.aside(class: "note", body)
 
-  #let template(body, title: none, kind: none, feed: none) = {
-    if feed != none { return body }
-    if kind == "raw" { return body }
-    html.html(lang: "en", {
-      html.head({
-        html.meta(charset: "utf-8")
-        html.title(if title != none { title } else { "My Site" })
-        asset.feed(title: "My Site")
-        context html.link(rel: "stylesheet", href: asset.sass("/sass/main.sass").url())
+    #let template(body, title: none, kind: none, feed: none) = {
+      if feed != none { return body }
+      if kind == "raw" { return body }
+      html.html(lang: "en", {
+        html.head({
+          html.meta(charset: "utf-8")
+          html.title(if title != none { title } else { "My Site" })
+          asset.feed(title: "My Site")
+          context html.link(rel: "stylesheet", href: asset.sass("/sass/main.sass").url())
+        })
+        html.body(body)
       })
-      html.body(body)
-    })
-  }
-  ```,
-  [=== content/hello.typ],
-  ```typ
-  #import template: note
-  #set document(title: "Hello")
+    }
+    ```,
+    "content/hello.typ": ```typ
+    #import template: note
+    #set document(title: "Hello")
 
-  = Hello
+    = Hello
 
-  #note[Wrapped automatically by `template(body, ..)` with `kind: "page"`.]
-  ```,
-  result: none,
+    #note[Wrapped automatically by `template(body, ..)` with `kind: "page"`.]
+    ```,
+  ),
+  show-tree: false,
+  preview: false,
 )
 
 Pass `--template` to load a template outside `templates/`: either a local

@@ -173,6 +173,7 @@ pub enum AssetSpec {
     Typst(TypstSpec),
     Js(JsSpec),
     Feed(FeedSpec),
+    ProjectExample(crate::examples::ProjectExampleSpec),
 }
 
 impl AssetSpec {
@@ -188,6 +189,7 @@ impl AssetSpec {
             Self::Typst(_) => "asset.typst",
             Self::Js(_) => "asset.js",
             Self::Feed(_) => "asset.feed",
+            Self::ProjectExample(_) => "twyla-examples.project",
         }
     }
 
@@ -231,6 +233,9 @@ impl AssetSpec {
             },
             AssetSpec::Js(JsSpec { entry, .. }) => format!("js {}", entry.vpath().get_with_slash()),
             AssetSpec::Feed(spec) => format!("feed {}", spec.meta.format.as_str()),
+            AssetSpec::ProjectExample(spec) => {
+                format!("project-example {}/{}", spec.mount_prefix, spec.entry)
+            }
         }
     }
 }
@@ -462,7 +467,10 @@ pub(crate) fn show_asset(
                 .with_attr(attr::href, url)
                 .pack()
         }
-        AssetSpec::File(_) | AssetSpec::Raw(_) | AssetSpec::Typst(_) => Content::empty(),
+        AssetSpec::File(_)
+        | AssetSpec::Raw(_)
+        | AssetSpec::Typst(_)
+        | AssetSpec::ProjectExample(_) => Content::empty(),
     };
     Ok(html.spanned(span))
 }

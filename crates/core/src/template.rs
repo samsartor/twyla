@@ -284,7 +284,8 @@ pub struct RemoteTemplateSpec {
 /// - `github:owner/repo` (expanded to `https://github.com/owner/repo.git`)
 ///
 /// Any of the above may carry an optional `#ref`, `#:subdir`, or `#ref:subdir`
-/// suffix. Disallowed URL protocols (`http://`, `git://`, `file://`, `ext::`,
+/// suffix. GitHub shorthand also accepts `:subdir` without a ref.
+/// Disallowed URL protocols (`http://`, `git://`, `file://`, `ext::`,
 /// etc.) and embedded credentials are rejected. Ordinary filesystem paths
 /// remain [`TemplateSpec::Local`].
 pub fn parse_template_spec(raw: &str) -> Result<TemplateSpec, String> {
@@ -302,6 +303,20 @@ pub fn parse_template_spec(raw: &str) -> Result<TemplateSpec, String> {
     // the prefix is a remote or disallowed protocol).
     let (remote_part, fragment) = match raw.split_once('#') {
         Some((before, after)) => (before, Some(after)),
+        // Only GitHub shorthand has an unambiguous colon after the owner.
+        // Leave URL ports, scp-style paths and local filenames untouched.
+        None if raw.starts_with("github.com/") || raw.starts_with("github:") => {
+            match raw
+                .split_once('/')
+                .and_then(|(_, repo)| repo.split_once(':'))
+            {
+                Some((_, subdir)) => {
+                    let (remote, suffix) = raw.split_at(raw.len() - subdir.len() - 1);
+                    (remote, Some(suffix))
+                }
+                None => (raw, None),
+            }
+        }
         None => (raw, None),
     };
 
@@ -1188,6 +1203,18 @@ mod tests {
     }
 
     #[test]
+    fn github_shorthand_accepts_subdirs_without_a_ref() {
+        for prefix in ["github.com/", "github:"] {
+            let base = format!("{prefix}samsartor/twyla-templates");
+            for subdir in ["paper", "themes/dark"] {
+                let short = parse_template_spec(&format!("{base}:{subdir}")).unwrap();
+                let explicit = parse_template_spec(&format!("{base}#:{subdir}")).unwrap();
+                assert_eq!(short, explicit);
+            }
+        }
+    }
+
+    #[test]
     fn rejects_unsafe_protocols_credentials_refs_and_subdirs() {
         for bad in [
             "",
@@ -1201,6 +1228,9 @@ mod tests {
             "ssh://git:secret@github.com/owner/repo",
             "git@-evil:owner/repo",
             "github:owner",
+            "github:owner/repo:",
+            "github.com/owner/repo:../escape",
+            "github.com/owner/repo:/abs",
             "github:owner/repo/extra",
             "github.com/owner/repo/extra",
             "https://github.com/owner/repo#",

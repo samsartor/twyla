@@ -1138,6 +1138,9 @@ impl Resolver {
             )?,
             AssetSpec::Js(_) => unreachable!("built in groups by `prebuild_js_groups`"),
             AssetSpec::Feed(_) => unreachable!("built by `compile_bundle_loop`"),
+            AssetSpec::ProjectExample(spec) => {
+                crate::examples::build_project_example(&self.ctx, spec, span, rec)?
+            }
         };
         self.cache.absorb(&mut built);
         Ok(resolved_asset(&self.ctx, spec.clone(), span, built))

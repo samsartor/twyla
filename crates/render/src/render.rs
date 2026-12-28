@@ -818,20 +818,9 @@ fn install_sys(global: &mut Scope) {
     global.bind("sys".into(), Binding::detached(sys));
 }
 
-/// The embedded fonts, then the system's.
-#[cfg(not(any(test, feature = "test-support")))]
-fn load_fonts() -> FontStore {
-    let mut fonts = FontStore::new();
-    fonts.extend(typst_kit::fonts::embedded());
-    fonts.extend(typst_kit::fonts::system());
-    fonts
-}
-
-/// Test builds: the same fonts in the same order, but the system scan (and
-/// parsing the embedded fonts) happens once per test process instead of once
-/// per world — it takes seconds in a debug build, and the end-to-end tests
-/// build hundreds of cold worlds.
-#[cfg(any(test, feature = "test-support"))]
+/// The embedded fonts, then the system's. The system scan (and parsing the
+/// embedded fonts) happens once per process instead of once per world, keeping
+/// both tests and nested `twyla-examples.project` builds fast.
 fn load_fonts() -> FontStore {
     use std::sync::OnceLock;
     use typst::text::FontInfo;
