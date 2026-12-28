@@ -1141,6 +1141,9 @@ impl Resolver {
             AssetSpec::ProjectExample(spec) => {
                 crate::examples::build_project_example(&self.ctx, spec, span, rec)?
             }
+            AssetSpec::DirTree(spec) => {
+                crate::examples::build_dir_tree(&self.ctx, spec, span, rec)?
+            }
         };
         self.cache.absorb(&mut built);
         Ok(resolved_asset(&self.ctx, spec.clone(), span, built))

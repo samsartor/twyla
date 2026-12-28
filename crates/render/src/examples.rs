@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 use typst::diag::{At, FileResult, SourceDiagnostic, SourceResult, Trace, Tracepoint};
 use typst::engine::Engine;
 use typst::foundations::{
-    Bytes, Content, Context, Datetime, Dict, Duration, Module, NativeElement, Packed, Scope, Str,
-    Value, func,
+    Bytes, Content, Context, Datetime, Dict, Duration, IntoValue, Module, NativeElement, Packed,
+    Scope, Str, Value, func,
 };
 use typst::syntax::{FileId, RootedPath, Source, Span, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook, RawContent, RawElem};
@@ -45,10 +45,17 @@ use twyla_core::template::{
     validate_local_template_dir,
 };
 
-use crate::asset::{AssetSpec, OutputReq, resolve_or_request};
+use crate::asset::{AssetSpec, OutputReq, introspect_asset, resolve_or_request};
 use crate::output::Output;
 use crate::render::RenderWorld;
 use crate::resolver::Resolver;
+
+/// Specification for loading a standalone example project directory from disk
+/// (relative to the parent project root).
+#[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
+pub struct DirTreeSpec {
+    pub dir: EcoString,
+}
 
 /// One virtual file inside a [`ProjectExampleSpec`].
 #[derive(Clone, PartialEq, Eq, Hash, Debug, serde::Serialize)]
@@ -82,7 +89,323 @@ pub fn install(global: &mut Scope) {
     let mut scope = Scope::new();
     scope.define_func::<compile_example>();
     scope.define_func::<project>();
+    scope.define_func::<dir>();
     global.define("twyla-examples", Module::new("twyla-examples", scope));
+}
+
+/// Load a standalone Twyla project directory from disk (relative to the parent
+/// project root, e.g. `"../cookbook/procedural-icons"`), compile it as an
+/// embedded example site under `/examples/<hash>/`, and return a dictionary:
+/// `(url: str, favicon: str | none, files: dict)`.
+///
+/// - `url`: public URL of `entry` (default `"index.html"`).
+/// - `favicon`: URL of the entry page's `<link rel="icon" href="..">`, or
+///   `none` if the example defines no favicon.
+/// - `files`: sorted dictionary mapping project-relative file paths to UTF-8
+///   strings (or raw `bytes` for binary files).
+#[func(contextual)]
+pub fn dir(
+    engine: &mut Engine,
+    context: Tracked<Context>,
+    span: Span,
+    /// Path to the example project directory, relative to the parent project
+    /// root (may traverse `..`, e.g. `"../cookbook/procedural-icons"`).
+    path: EcoString,
+    /// Optional template source passed like `--template`.
+    #[named]
+    #[default]
+    template: Option<EcoString>,
+    /// Output path inside the compiled example site to link to.
+    #[named]
+    #[default(EcoString::inline("index.html"))]
+    entry: EcoString,
+) -> SourceResult<Dict> {
+    let _ = context.styles().at(span)?;
+
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!("twyla-examples.dir: invalid directory path `{path}`"),
+        )]);
+    }
+
+    let entry = normalize_rel_path(entry.as_str()).map_err(|msg| {
+        eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!("twyla-examples.dir: invalid entry path: {msg}"),
+        )]
+    })?;
+
+    let tree_spec = DirTreeSpec {
+        dir: EcoString::from(trimmed),
+    };
+    let Some(tree_asset) = introspect_asset(
+        engine,
+        AssetSpec::DirTree(tree_spec),
+        span,
+        vec![OutputReq::Read],
+    ) else {
+        let mut out = Dict::new();
+        out.insert("url".into(), twyla_core::asset::ASSET_PENDING.into_value());
+        out.insert("favicon".into(), Value::None);
+        out.insert("files".into(), Dict::new().into_value());
+        return Ok(out);
+    };
+
+    let tree_bytes = tree_asset.built.emit.read().map_err(|err| {
+        eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!("twyla-examples.dir: failed to read directory bundle: {err}"),
+        )]
+    })?;
+    let parsed = decode_dir_tree(tree_bytes.as_slice()).map_err(|err| {
+        eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!("twyla-examples.dir: failed to decode directory bundle: {err}"),
+        )]
+    })?;
+
+    let mut files_dict = Dict::new();
+    for file in &parsed {
+        let value = match std::str::from_utf8(file.bytes.as_slice()) {
+            Ok(text) => Value::Str(Str::from(text)),
+            Err(_) => Value::Bytes(file.bytes.clone()),
+        };
+        files_dict.insert(file.path.clone().into(), value);
+    }
+
+    let parent_base_url = read_parent_base_url(engine);
+    let mount_prefix = compute_mount_prefix(&parsed, template.as_deref(), &entry);
+    let spec = ProjectExampleSpec {
+        files: parsed,
+        template,
+        entry,
+        parent_base_url,
+        mount_prefix,
+    };
+
+    let mut out = Dict::new();
+    match introspect_asset(
+        engine,
+        AssetSpec::ProjectExample(spec),
+        span,
+        vec![OutputReq::Auto],
+    ) {
+        Some(asset) => {
+            let entry_url = asset.url_for(&OutputReq::Auto).to_owned();
+            let favicon = asset
+                .built
+                .emit
+                .read()
+                .ok()
+                .and_then(|bytes| std::str::from_utf8(bytes.as_slice()).ok().map(str::to_owned))
+                .and_then(|html| extract_favicon(&html, &entry_url));
+            out.insert("url".into(), entry_url.into_value());
+            out.insert(
+                "favicon".into(),
+                match favicon {
+                    Some(href) => Value::Str(Str::from(href)),
+                    None => Value::None,
+                },
+            );
+        }
+        None => {
+            out.insert("url".into(), twyla_core::asset::ASSET_PENDING.into_value());
+            out.insert("favicon".into(), Value::None);
+        }
+    }
+    out.insert("files".into(), files_dict.into_value());
+    Ok(out)
+}
+
+/// Walk a standalone example directory through [`DepRecorder`] so edits,
+/// additions, and deletions invalidate the cache and trigger live reload.
+pub(crate) fn build_dir_tree(
+    parent_ctx: &TwylaContext,
+    spec: &DirTreeSpec,
+    span: Span,
+    rec: &DepRecorder,
+) -> SourceResult<Built> {
+    let dir_path = parent_ctx.root.join(spec.dir.as_str());
+    let Some(meta) = rec.metadata(&dir_path) else {
+        return Err(eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!(
+                "twyla-examples.dir: directory `{}` does not exist",
+                spec.dir
+            ),
+        )]);
+    };
+    if !meta.is_dir() {
+        return Err(eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!("twyla-examples.dir: `{}` is not a directory", spec.dir),
+        )]);
+    }
+
+    let mut files = Vec::new();
+    walk_example_dir(&dir_path, "", rec, &mut files, span)?;
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let encoded = encode_dir_tree(&files);
+    let digest = sha256(&encoded);
+    Ok(Built {
+        emit: Emit::Bytes(Bytes::new(encoded)),
+        sha256: digest,
+        ext: None,
+        stem: None,
+        dimensions: None,
+        elem_id: None,
+        output_path: None,
+        companions: Vec::new(),
+        preload: Vec::new(),
+    })
+}
+
+fn walk_example_dir(
+    dir: &Path,
+    prefix: &str,
+    rec: &DepRecorder,
+    out: &mut Vec<ProjectExampleFile>,
+    span: Span,
+) -> SourceResult<()> {
+    let mut names = rec.list_dir(dir).map_err(|err| {
+        eco_vec![SourceDiagnostic::error(
+            span,
+            eco_format!(
+                "twyla-examples.dir: failed to list `{}`: {err}",
+                dir.display()
+            ),
+        )]
+    })?;
+    names.sort();
+
+    for name in names {
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if should_skip_entry(name_str) {
+            continue;
+        }
+        let child = dir.join(&name);
+        let rel = if prefix.is_empty() {
+            EcoString::from(name_str)
+        } else {
+            eco_format!("{prefix}/{name_str}")
+        };
+        let Some(meta) = rec.metadata(&child) else {
+            continue;
+        };
+        if meta.is_dir() {
+            walk_example_dir(&child, &rel, rec, out, span)?;
+        } else if meta.is_file() {
+            let bytes = rec.read(&child).map_err(|err| {
+                eco_vec![SourceDiagnostic::error(
+                    span,
+                    eco_format!(
+                        "twyla-examples.dir: failed to read `{}`: {err}",
+                        child.display()
+                    ),
+                )]
+            })?;
+            out.push(ProjectExampleFile {
+                path: rel,
+                bytes: Bytes::new(bytes),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn should_skip_entry(name: &str) -> bool {
+    name.starts_with('.')
+        || matches!(name, "public" | "node_modules" | "target")
+}
+
+fn encode_dir_tree(files: &[ProjectExampleFile]) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    for file in files {
+        let p = file.path.as_bytes();
+        let d = file.bytes.as_slice();
+        buf.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        buf.extend_from_slice(p);
+        buf.extend_from_slice(&(d.len() as u32).to_le_bytes());
+        buf.extend_from_slice(d);
+    }
+    buf
+}
+
+fn decode_dir_tree(mut data: &[u8]) -> Result<Vec<ProjectExampleFile>, &'static str> {
+    let read_u32 = |buf: &mut &[u8]| -> Result<usize, &'static str> {
+        if buf.len() < 4 {
+            return Err("unexpected EOF");
+        }
+        let n = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+        *buf = &buf[4..];
+        Ok(n)
+    };
+    let count = read_u32(&mut data)?;
+    let mut files = Vec::with_capacity(count);
+    for _ in 0..count {
+        let p_len = read_u32(&mut data)?;
+        if data.len() < p_len {
+            return Err("truncated path");
+        }
+        let path = std::str::from_utf8(&data[..p_len])
+            .map_err(|_| "invalid UTF-8 path")?
+            .into();
+        data = &data[p_len..];
+        let d_len = read_u32(&mut data)?;
+        if data.len() < d_len {
+            return Err("truncated file bytes");
+        }
+        let bytes = Bytes::new(data[..d_len].to_vec());
+        data = &data[d_len..];
+        files.push(ProjectExampleFile { path, bytes });
+    }
+    if !data.is_empty() {
+        return Err("trailing bytes");
+    }
+    Ok(files)
+}
+
+/// Extract the first `<link rel="icon" href="..">` (or `shortcut icon`) URL
+/// from a compiled example page's HTML.
+fn extract_favicon(html: &str, entry_url: &str) -> Option<String> {
+    let doc = twyla_html::parse_html(html);
+    let raw_href = find_favicon_href(&doc)?;
+    if raw_href.starts_with("http://")
+        || raw_href.starts_with("https://")
+        || raw_href.starts_with("data:")
+        || raw_href.starts_with('/')
+    {
+        return Some(raw_href);
+    }
+    let base = match entry_url.rfind('/') {
+        Some(idx) => &entry_url[..=idx],
+        None => "/",
+    };
+    Some(format!("{base}{raw_href}"))
+}
+
+fn find_favicon_href(node: &twyla_html::Node) -> Option<String> {
+    match node {
+        twyla_html::Node::Document(children) => children.iter().find_map(find_favicon_href),
+        twyla_html::Node::Element(el) => {
+            if el.name == "link"
+                && let Some(rel) = el.attrs.get("rel")
+                && rel.split_whitespace().any(|tok| tok.eq_ignore_ascii_case("icon"))
+                && let Some(href) = el.attrs.get("href")
+                && !href.trim().is_empty()
+            {
+                return Some(href.trim().to_owned());
+            }
+            el.children.iter().find_map(find_favicon_href)
+        }
+        _ => None,
+    }
 }
 
 /// Build an inline mini Twyla site from a dictionary mapping project-relative
@@ -646,6 +969,89 @@ mod tests {
         assert!(
             entry_html.contains(&format!("https://example.com/examples/{hash}/assets/app-")),
             "JS script src should carry the mounted base_url: {entry_html}"
+        );
+    }
+
+    #[test]
+    fn dir_example_loads_sibling_directory_and_extracts_favicon() {
+        let workspace = tempfile::tempdir().unwrap();
+        let doc_root = workspace.path().join("doc");
+        let cookbook_ex = workspace.path().join("cookbook").join("demo");
+        fs::create_dir_all(doc_root.join("content")).unwrap();
+        fs::create_dir_all(cookbook_ex.join("content")).unwrap();
+        fs::create_dir_all(cookbook_ex.join("templates")).unwrap();
+        fs::create_dir_all(cookbook_ex.join("public")).unwrap();
+        fs::write(cookbook_ex.join("public/stale.html"), "ignored").unwrap();
+
+        fs::write(
+            cookbook_ex.join("templates/lib.typ"),
+            r#"
+#let template(body) = html.html({
+  html.head({
+    context html.link(
+      rel: "icon",
+      type: "image/svg+xml",
+      href: asset.typst([
+        #set page(width: 16pt, height: 16pt, margin: 0pt, fill: teal)
+      ], format: "svg", output: "/favicon.svg").url(),
+    )
+  })
+  html.body(body)
+})
+"#,
+        )
+        .unwrap();
+        fs::write(
+            cookbook_ex.join("content/main.typ"),
+            "= Demo\n\nHello from cookbook.",
+        )
+        .unwrap();
+
+        fs::write(
+            doc_root.join("content/main.typ"),
+            r#"
+#context {
+  let ex = twyla-examples.dir("../cookbook/demo")
+  html.elem(
+    "div",
+    attrs: (
+      "data-url": ex.url,
+      "data-favicon": if ex.favicon != none { ex.favicon } else { "" },
+      "data-files": ex.files.keys().join(","),
+    ),
+    [],
+  )
+}
+"#,
+        )
+        .unwrap();
+
+        let mut ctx =
+            TwylaContext::new(&doc_root, Some("https://twyla.dev".to_string())).unwrap();
+        ctx.test_examples = true;
+
+        let outputs = render_site(&ctx).expect("outer site with dir example should build");
+        let main_html = outputs
+            .docs()
+            .find(|d| d.output_path == "index.html")
+            .expect("index.html")
+            .html
+            .clone();
+
+        assert!(
+            main_html.contains("data-files=\"content/main.typ,templates/lib.typ\""),
+            "should expose source files and skip public/: {main_html}"
+        );
+        assert!(
+            main_html.contains("data-favicon=\"https://twyla.dev/examples/")
+                && main_html.contains("/favicon.svg\""),
+            "should extract mounted favicon URL: {main_html}"
+        );
+        assert!(
+            outputs
+                .iter()
+                .any(|o| o.key().starts_with("examples/") && o.key().ends_with("/favicon.svg")),
+            "favicon companion should be emitted"
         );
     }
 }

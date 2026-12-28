@@ -174,6 +174,7 @@ pub enum AssetSpec {
     Js(JsSpec),
     Feed(FeedSpec),
     ProjectExample(crate::examples::ProjectExampleSpec),
+    DirTree(crate::examples::DirTreeSpec),
 }
 
 impl AssetSpec {
@@ -190,6 +191,7 @@ impl AssetSpec {
             Self::Js(_) => "asset.js",
             Self::Feed(_) => "asset.feed",
             Self::ProjectExample(_) => "twyla-examples.project",
+            Self::DirTree(_) => "twyla-examples.dir",
         }
     }
 
@@ -236,6 +238,7 @@ impl AssetSpec {
             AssetSpec::ProjectExample(spec) => {
                 format!("project-example {}/{}", spec.mount_prefix, spec.entry)
             }
+            AssetSpec::DirTree(spec) => format!("dir-tree {}", spec.dir),
         }
     }
 }
@@ -470,7 +473,8 @@ pub(crate) fn show_asset(
         AssetSpec::File(_)
         | AssetSpec::Raw(_)
         | AssetSpec::Typst(_)
-        | AssetSpec::ProjectExample(_) => Content::empty(),
+        | AssetSpec::ProjectExample(_)
+        | AssetSpec::DirTree(_) => Content::empty(),
     };
     Ok(html.spanned(span))
 }

@@ -763,7 +763,7 @@ fn spec_uses_template(spec: &AssetSpec) -> bool {
             crate::asset::typst_doc::TypstInput::Content(_) => false,
         },
         AssetSpec::Js(s) => file_uses(s.entry),
-        AssetSpec::Feed(_) | AssetSpec::ProjectExample(_) => false,
+        AssetSpec::Feed(_) | AssetSpec::ProjectExample(_) | AssetSpec::DirTree(_) => false,
     }
 }
 
