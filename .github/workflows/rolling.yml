@@ -38,7 +38,9 @@ jobs:
       # Build twyla.dev with the binary we just compiled, so the site always
       # reflects this exact commit (no waiting on a separate release pickup).
       # --test-examples gates the deploy: a broken example/code block fails here.
-      - run: ./target/release/twyla build --root doc --base-url https://twyla.dev --reflect --test-examples
+      - name: Build docs and check examples
+        timeout-minutes: 5
+        run: ./target/release/twyla build --root doc --base-url https://twyla.dev --reflect --test-examples
       - name: Deploy doc/public to Cloudflare Pages
         uses: cloudflare/wrangler-action@v3
         with:

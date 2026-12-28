@@ -306,7 +306,7 @@ impl Resolver {
     ///    pass-local requested asset set (`pass_requested`).
     /// 2. Build/apply `asset.js` groups first, because grouping must see every
     ///    member of the pass before any entry is resolved.
-    /// 3. Prebuild all other uncached assets in parallel.
+    /// 3. Prebuild uncached assets eligible for parallel builds.
     pub fn prepare_pass<'r>(
         &mut self,
         world: Tracked<dyn World + '_>,
@@ -343,8 +343,8 @@ impl Resolver {
         }
     }
 
-    /// Build, in parallel, every spec among `reqs` that isn't resolved (or
-    /// cached as failed) yet, and file the outcomes exactly as
+    /// Build eligible specs among `reqs` in parallel if they are still
+    /// unresolved and have no cached failure, and file the outcomes as
     /// [`resolve_asset`](Self::resolve_asset) would. The per-request
     /// bookkeeping (usage, warnings, errors) is still `resolve_asset`'s, which
     /// then finds each spec already stored.
@@ -364,8 +364,12 @@ impl Resolver {
         let todo: Vec<&AssetReq> = reqs
             .into_iter()
             .filter(|req| {
-                !matches!(req.spec, AssetSpec::Js(_) | AssetSpec::Feed(_))
-                    && !self.assets.contains_key(&req.spec)
+                // Resolve project examples on the calling thread. Their nested
+                // JS builds wait for Rolldown, which needs free Rayon workers.
+                !matches!(
+                    req.spec,
+                    AssetSpec::Js(_) | AssetSpec::Feed(_) | AssetSpec::ProjectExample(_)
+                ) && !self.assets.contains_key(&req.spec)
                     && !self.failed.contains_key(&req.spec)
                     && seen.insert(&req.spec)
             })
