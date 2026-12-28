@@ -24,18 +24,12 @@ Near the top of a content file, configure the page with `#set document(..)`:
 )
 ```
 
-Inside `#context`, a page can read its own fields (`document.title`,
-`document.output`, `document.extra`, `document.url()`, `document.source()`,
-`document.location()`, `document.body()`), and any page or template can
-enumerate the entire site with #link(<documents>)[`documents()`]. To inspect a
-single page in the bundle, use
-#link(<document-location>)[`document.location(..)`] to scope introspection
-queries (such as `query(selector(heading).within(document.location()))`) or
-#link(<document-body>)[`document.body(..)`] to fetch its raw evaluated Typst
-body — both accept a `documents()` dictionary, a bundle output path, or an
-inline `document(..)`. Because inline documents participate in the same
-fixed-point pass, a listing or pagination loop can read `documents()` and emit
-new pages dynamically.
+Inside `#context`, a page can read its own metadata fields directly (such as
+`document.title`, `document.output`, and `document.extra`), inspect itself or
+other pages through the #link(<document-methods>)[document methods], or
+enumerate every page in the site with #link(<documents>)[`documents()`].
+Because inline documents participate in the same fixed-point pass, a listing or
+pagination loop can read `documents()` and emit new pages dynamically.
 
 == Project layout & routing <project-layout>
 
@@ -79,6 +73,70 @@ configured.
 Source paths in `#import`, `#include`, `#image`, and `asset.*` follow Typst's
 convention: a leading `/` resolves from the project root, and relative paths
 resolve against the calling `.typ` file.
+
+== Document methods <document-methods>
+
+Four contextual methods inspect a page's resolved properties or contents from
+inside `#context`:
+
+#table(
+  columns: 3,
+  table.header[Method][Returns][Purpose],
+  [#link(<document-url>)[`document.url`]], [`str` or `none`], [Public URL (trailing `index.html` stripped, with `--base-url` when set).],
+  [#link(<document-source>)[`document.source`]], [`str` or `none`], [Project-root-relative `.typ` source path (e.g. `"/content/blog/post.typ"`), or `none` outside the project.],
+  [#link(<document-loc>)[`document.loc`]], [`location` or `none`], [Bundle `location` of the page's root element, for scoping queries with `selector(..).within(..)`.],
+  [#link(<document-body>)[`document.body`]], [`content` or `none`], [Raw evaluated Typst body without template wrapping.],
+)
+
+=== Calling conventions <document-method-targets>
+
+Every document method requires `#context` and accepts the same optional
+`target` argument. You can identify a page in four ways:
+
+- *Current page (`document.url()`)*: Omit the argument (or pass `none`) to
+  inspect the current page.
+- *Document dictionary (`document.url(doc)`)*: Pass a dictionary from
+  #link(<documents>)[`documents()`] (or any dictionary with an `output` path).
+- *Output path (`document.url("/blog/post/index.html")`)*: Pass a bundle output
+  path string. A leading `/` is optional.
+- *Inline document (`note.url()` or `document.url(note)`)*: Call the method on
+  an inline `document(..)[..]` value, or pass that value as the argument. This
+  registers the page for emission (deduplicated by `output`) even if the
+  element is never placed in the page body.
+
+Passing a dictionary or output path that matches no emitted page returns `none`.
+
+```example
+#let note = document(output: "note.html")[
+  = Inline Note
+  Hello from an inline page.
+]
+
+#context {
+  // Current page (no argument):
+  let self-url = document.url()
+  let headings = query(selector(heading).within(document.loc()))
+
+  // Inline document (method call):
+  let note-url = note.url()
+  let note-loc = note.loc()
+  let note-headings = if note-loc != none {
+    query(selector(heading).within(note-loc))
+  } else { () }
+
+  // Output path (string):
+  let about-url = document.url("/about/index.html")
+
+  // Dictionary from documents():
+  for post in documents().filter(d => d.kind == "post") {
+    let body = document.body(post)
+    if body != none {
+      let words = plain-text(body).split().len()
+      [#link(post.url, post.title) (#words words)]
+    }
+  }
+}
+```
 
 == Redirects <redirects>
 

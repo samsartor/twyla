@@ -60,7 +60,7 @@
 }
 
 // Drop the implicit instance parameter that method-style funcs (e.g.
-// `document.url`) carry — it's machinery, not a user-facing argument.
+// `asset.*.url`) carry. It is machinery, not a user-facing argument.
 #let visible-params(d) = d.at("params", default: ()).filter(p => p.name not in ("self", "this"))
 
 // --- badges & headings ----------------------------------------------------
@@ -103,7 +103,7 @@
 // API item heading with stable `id`, Typst `<label>`, and optional kind badges
 // (`Element`, `Contextual`, `Module`, `Value`). Emits a real Typst `heading`
 // (styled via a local show rule) so the sidebar TOC discovers API items via
-// `query(heading.within(document.location(..)))` like any other page.
+// `query(heading.within(document.loc(..)))` like any other page.
 #let ref-heading(name, anchor, depth, badges: ()) = {
   show heading: it => html.elem(
     "h" + str(calc.min(it.level, 6)),
@@ -293,7 +293,7 @@
 //
 // Discovers every `kind: "reference"` page from `documents()` (ordered by
 // `extra.order`) and introspects in-page and cross-page headings via
-// `document.location(..)` for the sidebar TOC, landing cards, and pager.
+// `document.loc(..)` for the sidebar TOC, landing cards, and pager.
 
 #let reference-pages() = (
   documents()
@@ -346,7 +346,7 @@
   entries
 }
 
-// Headings within a single bundle page (`loc` from `document.location(..)`).
+// Headings within a single bundle page (`loc` from `document.loc(..)`).
 // When `deep` is true, nests all `level >= 2` headings; otherwise returns flat
 // level-2 sections.
 #let page-sections(loc, base-href: "", deep: false) = {
@@ -375,9 +375,9 @@
       let entries = pages.map(p => {
         let active = current == p.output
         let children = if active {
-          page-sections(document.location(), deep: is-api)
+          page-sections(document.loc(), deep: is-api)
         } else if is-api {
-          page-sections(document.location(p), base-href: p.url)
+          page-sections(document.loc(p), base-href: p.url)
         } else {
           ()
         }

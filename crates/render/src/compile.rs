@@ -33,9 +33,10 @@ use crate::asset::{AssetReqIntrospect, Companion, ResolvedAsset, hash_spec};
 use crate::document::{
     DOCUMENTS_LIST_KEY, DeclSpan, DocumentAtIntrospect, DocumentBodyAtIntrospect,
     DocumentBodyIntrospect, DocumentLocationAtIntrospect, DocumentLocationIntrospect,
-    DocumentOutput, DocumentsArrayIntrospect, ResolvedDocument, ResolvedDocumentIntrospect,
-    ResolvedDocumentLocationIntrospect, TwylaCurrentDocument, TwylaDocument, derive_output,
-    document_body_key, document_location_for, document_location_key, document_meta_key,
+    DocumentMetaIntrospect, DocumentOutput, DocumentsArrayIntrospect, ResolvedDocument,
+    ResolvedDocumentIntrospect, ResolvedDocumentLocationIntrospect, TwylaCurrentDocument,
+    TwylaDocument, derive_output, document_body_key, document_location_for, document_location_key,
+    document_meta_key,
 };
 use crate::progress;
 use crate::redirect::{Redirect, RedirectStatus};
@@ -805,6 +806,7 @@ fn is_twyla_introspection(introspection: &Introspection) -> bool {
             .downcast::<ResolvedDocumentIntrospect>()
             .is_some()
         || introspection.downcast::<DocumentAtIntrospect>().is_some()
+        || introspection.downcast::<DocumentMetaIntrospect>().is_some()
         || introspection.downcast::<DocumentBodyIntrospect>().is_some()
         || introspection
             .downcast::<DocumentBodyAtIntrospect>()
@@ -996,7 +998,7 @@ fn harvest_metadata(
     let mut info = DocumentInfo::default();
     // Realize against a scratch sink: this pass runs against `EmptyIntrospector`
     // before `file_docs` or `TwylaCurrentDocument::output` exist, so transient
-    // delayed errors inside `#context` blocks (e.g. direct `within(document.location("/other/index.html"))`)
+    // delayed errors inside `#context` blocks (e.g. direct `within(document.loc("/other/index.html"))`)
     // must not leak into the parent sink. Any genuine error will surface during
     // `compile_bundle_loop`.
     let mut harvest_sink = Sink::new();
@@ -1157,7 +1159,7 @@ fn metadata_styles(doc: &ResolvedDocument) -> Styles {
 
 /// Wrap one page body in the native [`DocumentElem`] that typst-bundle routes to
 /// its own output file (keyed by `output`), pre-assigned its deterministic
-/// [`document_location_for`] location so `document.location(..)` resolves to the
+/// [`document_location_for`] location so `document.loc(..)` resolves to the
 /// exact same `Location` on pass 1 and pass 2+.
 fn wrap_document(output: &str, body: Content) -> Content {
     let path = BundlePath::new(VirtualPath::new(output).unwrap()).unwrap();
@@ -1565,7 +1567,7 @@ mod tests {
     }
 
     #[test]
-    fn document_location_scopes_queries() {
+    fn document_loc_scopes_queries() {
         let outputs = compile_outputs(
             r#"
 = Main
@@ -1574,28 +1576,32 @@ mod tests {
   = One
   = Two
   #context {
-    assert.ne(document.location(), here())
-    [Local:#count(document.location())]
+    assert.ne(document.loc(), here())
+    [Local:#count(document.loc())]
   }
 ]
 #context {
-  assert.ne(document.location(), here())
-  [Local:#count(document.location())]
-  let loc = document.location(note)
-  [Remote:#count(loc)]
+  assert.ne(document.loc(), here())
+  [Local:#count(document.loc())]
+  let loc = document.loc(note)
+  let method-loc = note.loc()
+  assert.eq(loc, method-loc)
+  if loc != none {
+    [Remote:#count(loc)]
+  }
   for doc in documents() {
-    let doc-loc = document.location(doc)
+    let doc-loc = document.loc(doc)
     assert.ne(doc-loc, none)
     if doc.output == "/notes/note.html" {
       assert.eq(doc-loc, loc)
-      assert.eq(doc-loc, document.location("/notes/note.html"))
-      assert.eq(doc-loc, document.location("notes/note.html"))
+      assert.eq(doc-loc, document.loc("/notes/note.html"))
+      assert.eq(doc-loc, document.loc("notes/note.html"))
     } else {
-      assert.eq(doc-loc, document.location())
+      assert.eq(doc-loc, document.loc())
     }
   }
-  assert.eq(document.location("absent.html"), none)
-  assert.eq(document.location((output: "/absent.html")), none)
+  assert.eq(document.loc("absent.html"), none)
+  assert.eq(document.loc((output: "/absent.html")), none)
 }
 "#,
         );
@@ -1609,7 +1615,29 @@ mod tests {
     }
 
     #[test]
-    fn document_location_resolves_deterministically_on_pass_one() {
+    fn inline_document_loc_method_registers_for_emission() {
+        let outputs = compile_outputs(
+            r#"
+#let note = document(output: "notes/method-only.html")[
+  = One
+  = Two
+]
+#context {
+  let loc = note.loc()
+  if loc != none {
+    [Count:#query(selector(heading).within(loc)).len()]
+  }
+}
+"#,
+        );
+        let main = doc_html(&outputs, "index.html");
+        assert!(main.contains("Count:2"), "{main}");
+        let note = doc_html(&outputs, "notes/method-only.html");
+        assert!(note.contains("One") && note.contains("Two"), "{note}");
+    }
+
+    #[test]
+    fn document_loc_resolves_deterministically_on_pass_one() {
         // Direct path and dictionary lookups for existing file pages work
         // unguarded inside `within(..)` (not broken by harvest delayed errors)
         // and settle in 1 pass when no cross-page element query is needed.
@@ -1620,11 +1648,11 @@ mod tests {
                 concat!(
                     "= Home\n",
                     "#context {\n",
-                    "  let other = document.location(\"/other/index.html\")\n",
+                    "  let other = document.loc(\"/other/index.html\")\n",
                     "  assert.ne(other, none)\n",
-                    "  assert.eq(other, document.location(\"other/index.html\"))\n",
-                    "  assert.eq(other, document.location((output: \"/other/index.html\")))\n",
-                    "  assert.eq(document.location(\"absent.html\"), none)\n",
+                    "  assert.eq(other, document.loc(\"other/index.html\"))\n",
+                    "  assert.eq(other, document.loc((output: \"/other/index.html\")))\n",
+                    "  assert.eq(document.loc(\"absent.html\"), none)\n",
                     "  [OK]\n",
                     "}\n",
                 ),
@@ -1632,13 +1660,13 @@ mod tests {
         ]);
         assert_eq!(
             compiled_lookup.iterations, 1,
-            "file-page document.location(path/dict) lookup should settle in 1 pass, took {}",
+            "file-page document.loc(path/dict) lookup should settle in 1 pass, took {}",
             compiled_lookup.iterations
         );
         assert!(doc_html(&outputs_lookup, "index.html").contains("OK"));
 
-        // Unguarded `within(document.location("/other/index.html"))` and
-        // `within(document.location((output: ...)))` work without `if loc != none`.
+        // Unguarded `within(document.loc("/other/index.html"))` and
+        // `within(document.loc((output: ...)))` work without `if loc != none`.
         let (compiled_direct, outputs_direct) = compile_raw_project(&[
             ("content/other.typ", "= One\n= Two\n"),
             (
@@ -1646,8 +1674,8 @@ mod tests {
                 concat!(
                     "= Home\n",
                     "#context [\n",
-                    "  Path:#query(selector(heading).within(document.location(\"/other/index.html\"))).len()\n",
-                    "  |Dict:#query(selector(heading).within(document.location((output: \"/other/index.html\")))).len()\n",
+                    "  Path:#query(selector(heading).within(document.loc(\"/other/index.html\"))).len()\n",
+                    "  |Dict:#query(selector(heading).within(document.loc((output: \"/other/index.html\")))).len()\n",
                     "]\n",
                 ),
             ),
@@ -1663,7 +1691,7 @@ mod tests {
             "{direct}"
         );
 
-        // Across file pages, `document.location()` and `document.location(doc)` agree
+        // Across file pages, `document.loc()` and `document.loc(doc)` agree
         // on pass 1 and scope heading queries directly without `if loc != none`.
         let (compiled_query, outputs_query) = compile_raw_project(&[
             ("content/other.typ", "= One\n= Two\n"),
@@ -1673,11 +1701,11 @@ mod tests {
                     "= Home\n",
                     "#let count(loc) = query(selector(heading).within(loc)).len()\n",
                     "#context {\n",
-                    "  assert.ne(document.location(), here())\n",
+                    "  assert.ne(document.loc(), here())\n",
                     "  for doc in documents() {\n",
-                    "    let loc = document.location(doc)\n",
+                    "    let loc = document.loc(doc)\n",
                     "    if doc.output == \"/index.html\" {\n",
-                    "      assert.eq(loc, document.location())\n",
+                    "      assert.eq(loc, document.loc())\n",
                     "    }\n",
                     "    [#doc.output:#count(loc)|]\n",
                     "  }\n",
@@ -1696,18 +1724,18 @@ mod tests {
             "{main}"
         );
 
-        // Relocation to an inline document's `document.location(child)` resolves
-        // `document.location()` and `document.url()` to the child, never the caller.
+        // Relocation to an inline document's `child.loc()` resolves
+        // `document.loc()` and `document.url()` to the child, never the caller.
         let (_, outputs_reloc) = compile_raw_project(&[(
             "content/main.typ",
             concat!(
                 "#let child = document(output: \"child.html\")[= Child]\n",
                 "#context {\n",
-                "  let loc = document.location(child)\n",
+                "  let loc = child.loc()\n",
                 "  if loc != none {\n",
                 "    counter(\"reloc\").display(\n",
                 "      _ => {\n",
-                "        assert.eq(document.location(), loc)\n",
+                "        assert.eq(document.loc(), loc)\n",
                 "        [CHILD_URL:#document.url()]\n",
                 "      },\n",
                 "      at: loc,\n",
@@ -1724,7 +1752,7 @@ mod tests {
     }
 
     #[test]
-    fn document_location_invalid_targets_error_cleanly() {
+    fn document_loc_invalid_targets_error_cleanly() {
         for (target, message) in [
             ("(body: [override])", "dictionary with `output`"),
             (
@@ -1733,8 +1761,87 @@ mod tests {
             ),
             ("[other]", "expected a `document(..)` element"),
         ] {
-            let error = compile_main_err(&format!("#context document.location({target})"));
+            let error = compile_main_err(&format!("#context document.loc({target})"));
             assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn document_url_and_source_support_all_calling_conventions() {
+        let (_, outputs) = compile_raw_project(&[
+            (
+                "content/blog/post.typ",
+                "#set document(title: \"Post\")\nHello post.\n",
+            ),
+            (
+                "content/main.typ",
+                concat!(
+                    "#let note = document(output: \"notes/note.html\")[Inline note]\n",
+                    "#let static-note = document(output: \"notes/static.html\")[Static inline]\n",
+                    "#context {\n",
+                    "  // Current page (no argument)\n",
+                    "  assert.eq(document.url(), \"https://example.com/\")\n",
+                    "  assert.eq(document.source(), \"/content/main.typ\")\n",
+                    "\n",
+                    "  // Path string (leading `/` optional)\n",
+                    "  assert.eq(document.url(\"/blog/post/index.html\"), \"https://example.com/blog/post/\")\n",
+                    "  assert.eq(document.url(\"blog/post/index.html\"), \"https://example.com/blog/post/\")\n",
+                    "  assert.eq(document.source(\"/blog/post/index.html\"), \"/content/blog/post.typ\")\n",
+                    "  assert.eq(document.source(\"blog/post/index.html\"), \"/content/blog/post.typ\")\n",
+                    "  assert.eq(document.url(\"/absent.html\"), none)\n",
+                    "  assert.eq(document.source(\"/absent.html\"), none)\n",
+                    "\n",
+                    "  // Dictionary (from documents() or explicit output dict)\n",
+                    "  for d in documents() {\n",
+                    "    assert.eq(document.url(d), d.url)\n",
+                    "    assert.eq(document.source(d), d.source)\n",
+                    "  }\n",
+                    "  assert.eq(document.url((output: \"/blog/post/index.html\")), \"https://example.com/blog/post/\")\n",
+                    "  assert.eq(document.source((output: \"/blog/post/index.html\")), \"/content/blog/post.typ\")\n",
+                    "  assert.eq(document.url((output: \"/absent.html\")), none)\n",
+                    "  assert.eq(document.source((output: \"/absent.html\")), none)\n",
+                    "\n",
+                    "  // Inline document: method syntax and static call\n",
+                    "  assert.eq(note.url(), document.url(note))\n",
+                    "  assert.eq(note.source(), document.source(note))\n",
+                    "  [URL:#note.url()|SRC:#note.source()|SURL:#document.url(static-note)|SSRC:#document.source(static-note)]\n",
+                    "}\n",
+                ),
+            ),
+        ]);
+
+        let main = doc_html(&outputs, "index.html");
+        assert!(
+            main.contains(
+                "URL:https://example.com/notes/note.html|SRC:/content/main.typ|SURL:https://example.com/notes/static.html|SSRC:/content/main.typ"
+            ),
+            "unexpected main HTML:\n{main}"
+        );
+        assert!(
+            doc_html(&outputs, "notes/note.html").contains("Inline note"),
+            "note.url()/note.source() did not emit inline document"
+        );
+        assert!(
+            doc_html(&outputs, "notes/static.html").contains("Static inline"),
+            "document.url(static-note)/document.source(static-note) did not emit inline document"
+        );
+    }
+
+    #[test]
+    fn document_url_and_source_invalid_targets_error_cleanly() {
+        for method in ["url", "source"] {
+            for (target, message) in [
+                ("(foo: 1)", "dictionary with `output`"),
+                (
+                    "(output: 42)",
+                    "expected `output` in document dictionary to be a string",
+                ),
+                ("[not a document]", "expected a `document(..)` element"),
+                ("123", "expected"),
+            ] {
+                let error = compile_main_err(&format!("#context document.{method}({target})"));
+                assert!(error.contains(message), "document.{method}({target}):\n{error}");
+            }
         }
     }
 
@@ -2104,7 +2211,7 @@ mod tests {
                     "    counter(\"reloc\").display(\n",
                     "      _ => {\n",
                     "        let b = document.body()\n",
-                    "        assert.eq(document.location(), document.location(\"/other/index.html\"))\n",
+                    "        assert.eq(document.loc(), document.loc(\"/other/index.html\"))\n",
                     "        [RELOC_URL:#document.url()|RELOC_SRC:#document.source()|RELOC_BODY:#if b != none { plain-text(b).trim() }]\n",
                     "      },\n",
                     "      at: <other-page>,\n",
@@ -2371,6 +2478,29 @@ mod tests {
         }
         .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track());
         assert_eq!(loc_a, Some(document_location_for("page-a/index.html")));
+        let constraint_meta = comemo::Constraint::new();
+        let meta_lookup = DocumentMetaIntrospect("page-a/index.html".into()).introspect(
+            &mut engine,
+            (&intro_v1 as &dyn Introspector).track_with(&constraint_meta),
+        );
+        assert_eq!(
+            meta_lookup.unwrap().get("url").unwrap(),
+            &Value::Str(Str::from("https://example.com/page-a/"))
+        );
+        assert_eq!(
+            DocumentMetaIntrospect("absent.html".into())
+                .introspect(&mut engine, (&intro_v1 as &dyn Introspector).track()),
+            None
+        );
+        assert!(
+            constraint_meta.validate(&intro_v2 as &dyn Introspector),
+            "changing unrelated pages should not invalidate DocumentMetaIntrospect"
+        );
+        assert!(
+            !constraint_meta.validate(&intro_v3 as &dyn Introspector),
+            "changing the target page must invalidate DocumentMetaIntrospect"
+        );
+
         let constraint_loc = comemo::Constraint::new();
         let loc_lookup = DocumentLocationIntrospect("page-a/index.html".into()).introspect(
             &mut engine,
