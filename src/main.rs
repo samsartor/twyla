@@ -172,6 +172,7 @@ enum Cmd {
         below: usize,
     },
     /// Convert a zola markdown post to a typst draft on stdout.
+    #[command(name = "md2typ")]
     Md2Typ {
         /// Path to the source markdown file.
         input: PathBuf,
@@ -399,5 +400,20 @@ fn cmd_convert(
             eprintln!("{}", e.message);
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn md2typ_subcommand_has_no_dash() {
+        let cli = Cli::try_parse_from(["twyla", "md2typ", "post.md"]).expect("md2typ should parse");
+        match cli.cmd {
+            Cmd::Md2Typ { input } => assert_eq!(input, PathBuf::from("post.md")),
+            _ => panic!("expected Cmd::Md2Typ"),
+        }
+        assert!(Cli::try_parse_from(["twyla", "md2-typ", "post.md"]).is_err());
     }
 }

@@ -736,10 +736,69 @@ pre.specimen-code
   margin-top: 3.5rem
   letter-spacing: -.04em
 
-.prose>pre, .prose>.signature, .prose>.boxdraw
+.prose>pre, .prose>.signature, .prose>.boxdraw, .prose>.copy-code
   border: 1px solid #38413e
   border-radius: .35rem
   box-shadow: .4rem .4rem 0 color-mix(in srgb, var(--border) 70%, transparent)
+
+.copy-code
+  position: relative
+  margin: 1rem 0
+  background: var(--code-bg)
+  border-radius: .35rem
+
+.copy-code pre
+  margin: 0
+  padding: 1rem 3.25rem 1rem 1.15rem
+  border: 0
+  border-radius: inherit
+  box-shadow: none
+  background: transparent
+
+.copy-code-actions
+  position: absolute
+  top: .62rem
+  right: .62rem
+
+.copy-button
+  display: inline-flex
+  align-items: center
+  justify-content: center
+  width: 2rem
+  height: 2rem
+  padding: 0
+  border: 1px solid #35403b
+  border-radius: .3rem
+  background: color-mix(in srgb, var(--bench) 90%, #1d2422)
+  color: #8d9890
+  cursor: pointer
+  transition: color .15s ease, border-color .15s ease, background .15s ease, transform .12s ease
+  &:hover
+    color: #e8ece7
+    border-color: #5b6a63
+    background: #1a201e
+  &:active
+    transform: translateY(1px)
+  &:focus-visible
+    outline: 2px solid var(--accent)
+    outline-offset: 2px
+  &.is-copied
+    color: #70d5be
+    border-color: #70d5be
+    background: color-mix(in srgb, #70d5be 12%, var(--bench))
+
+.copy-button .copy-icon
+  display: block
+  flex-shrink: 0
+
+.copy-button .copy-icon-check
+  display: none
+
+.copy-button.is-copied .copy-icon-copy
+  display: none
+
+.copy-button.is-copied .copy-icon-check
+  display: block
 
 @media (max-width: 43rem)
   .site-nav
