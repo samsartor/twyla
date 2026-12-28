@@ -182,6 +182,10 @@ impl Hasher for Sha256Hasher {
 ///   wraps it with the active template's `template(body, ..)` like any file
 ///   page.
 ///
+/// See #link(<documents-concept>)[Documents & pages] for routing and redirects,
+/// and #link(<document-methods>)[Document methods] for how `.url()`,
+/// `.source()`, `.loc()`, and `.body()` target pages.
+///
 /// Setting metadata on a content file:
 ///
 /// ```example
@@ -240,8 +244,8 @@ pub struct TwylaDocument {
     /// HTML attribute such as `<meta name="description">`.
     pub description: Option<Content>,
 
-    /// Classifies the page for listings and template branching (passed as the
-    /// `kind:` named argument to `template(body, ..)` — see
+    /// Classifies the page for listings and template branching. Passed as the
+    /// `kind:` named argument to `template(body, ..)` (see
     /// #link(<templates>)[Templates & themes]).
     ///
     /// When `auto`, defaults from the source filename (or `"page"` for an
@@ -340,53 +344,40 @@ impl Construct for TwylaDocument {
 
 #[scope]
 impl TwylaDocument {
-    /// Returns the public URL of a page (with trailing `index.html` stripped
-    /// and `--base-url` prefixed when configured).
+    /// Returns a page's public URL, or `none` if an explicit target matches no
+    /// emitted page.
     ///
-    /// Supports two call forms, both requiring `#context`:
-    ///
-    /// - `document.url()`: the _current_ page's public URL.
-    /// - `doc.url()` (on an inline `document(..)[..]` value): that inline
-    ///   page's public URL. Calling `.url()` also registers the inline document
-    ///   for emission even if it is never placed in the page body. Repeated
-    ///   calls (or both showing and calling `.url()`) deduplicate by `output`,
-    ///   emitting the page once.
+    /// Public URLs strip trailing `index.html` and prefix `--base-url` when
+    /// configured.
     ///
     /// ```example
     /// #context [This page is served at #document.url().]
     /// ```
-    // Implementation note: `context` precedes the optional `this`
-    // self-positional because `#[func]` classifies special params by name and
-    // forwards them ahead of ordinary positionals.
     #[func(contextual)]
     fn url(
         engine: &mut Engine,
         context: Tracked<Context>,
         span: Span,
-        /// The document instance on a method call (`doc.url()`), omitted for
-        /// `document.url()`.
+        /// The target page. See #link(<document-methods>)[Document methods].
         #[default]
-        this: Option<Content>,
-    ) -> SourceResult<Str> {
+        target: Option<DocumentTarget>,
+    ) -> SourceResult<Option<Str>> {
         let styles = context.styles().at(span)?;
-        let meta = lookup_meta(engine, context, styles, span, this)?;
-        match meta.get("url") {
-            Ok(Value::Str(url)) => Ok(url.clone()),
-            _ => Ok(Str::from(DOC_PENDING)),
+        let pending_fallback = matches!(target, None | Some(DocumentTarget::Elem(_)));
+        let meta = lookup_meta(engine, context, styles, span, target)?;
+        match meta.as_ref().and_then(|m| m.get("url").ok()) {
+            Some(Value::Str(url)) => Ok(Some(url.clone())),
+            _ if pending_fallback => Ok(Some(Str::from(DOC_PENDING))),
+            _ => Ok(None),
         }
     }
 
-    /// Returns the project-root-relative path of the `.typ` file that defined a
-    /// page (for example `"/content/blog/post.typ"`), or `none` if the document
-    /// has no project source file (such as an inline document emitted from an
-    /// external `--template` or package).
+    /// Returns the project-root-relative `.typ` source path that defined a page
+    /// (such as `"/content/blog/post.typ"`), or `none` if no matching page or
+    /// project source exists.
     ///
-    /// Supports two call forms, both requiring `#context`:
-    ///
-    /// - `document.source()`: the _current_ page's source path.
-    /// - `doc.source()` (on an inline `document(..)[..]` value): the source
-    ///   file that declared that inline document (and registers it for
-    ///   emission, just like `.url()`).
+    /// Returns `none` for pages declared outside the project root, such as
+    /// inline documents created by an external `--template` or package.
     ///
     /// ```example
     /// #context [Source file: #document.source()]
@@ -396,58 +387,40 @@ impl TwylaDocument {
         engine: &mut Engine,
         context: Tracked<Context>,
         span: Span,
-        /// The document instance on a method call (`doc.source()`), omitted
-        /// for `document.source()`.
+        /// The target page. See #link(<document-methods>)[Document methods].
         #[default]
-        this: Option<Content>,
+        target: Option<DocumentTarget>,
     ) -> SourceResult<Option<Str>> {
         let styles = context.styles().at(span)?;
-        let meta = lookup_meta(engine, context, styles, span, this)?;
-        match meta.get("source") {
-            Ok(Value::Str(source)) => Ok(Some(source.clone())),
+        let meta = lookup_meta(engine, context, styles, span, target)?;
+        match meta.as_ref().and_then(|m| m.get("source").ok()) {
+            Some(Value::Str(source)) => Ok(Some(source.clone())),
             _ => Ok(None),
         }
     }
 
-    /// Returns the bundle `location` of a page, or `none` if an explicit target
-    /// matches no emitted page.
+    /// Returns a page's bundle `location` for scoping Typst queries with
+    /// `selector(..).within(..)`, or `none` if an explicit target matches no
+    /// emitted page.
     ///
-    /// Use this inside `#context` to scope Typst introspection queries to a
-    /// single page of the site bundle.
-    ///
-    /// Supports four call forms, all requiring `#context`:
-    ///
-    /// - `document.location()`: the current enclosing bundle document's
-    ///   `location`, usable directly with
-    ///   `query(selector(heading).within(document.location()))`. Outside a
-    ///   bundle page (such as standalone `--test-examples` snippets), returns a
-    ///   non-matching placeholder location so `within(..)` still compiles and
-    ///   yields an empty query.
-    /// - `document.location(dict)`: looks up a page from a
-    ///   #link(<documents>)[`documents()`] dictionary (via its `output` path),
-    ///   returning `none` if no page has that output.
-    /// - `document.location(path)`: looks up a page by its bundle output path
-    ///   (leading `/` optional, e.g. `"/blog/post/index.html"`), returning
-    ///   `none` if no page has that output.
-    /// - `document.location(doc)`: looks up an inline `document(..)[..]`
-    ///   element and registers it for emission, returning `none` if no emitted
-    ///   page matches (e.g. on pass 1 before discovery or outside a bundle).
+    /// Unlike `here()`, `document.loc()` points to the enclosing page's root
+    /// document element, so `query(selector(heading).within(document.loc()))`
+    /// selects headings on that page only.
     ///
     /// ```example
     /// #context {
-    ///   let headings = query(selector(heading).within(document.location()))
+    ///   let headings = query(selector(heading).within(document.loc()))
     ///   for h in headings [
     ///     - #link(h.location(), h.body)
     ///   ]
     /// }
     /// ```
-    #[func(contextual, name = "location")]
-    fn get_location(
+    #[func(contextual, name = "loc")]
+    fn get_loc(
         engine: &mut Engine,
         context: Tracked<Context>,
         span: Span,
-        /// The current page by default, a document dictionary, an output path,
-        /// or an inline document element.
+        /// The target page. See #link(<document-methods>)[Document methods].
         #[default]
         target: Option<DocumentTarget>,
     ) -> SourceResult<Option<Location>> {
@@ -480,33 +453,15 @@ impl TwylaDocument {
         }
     }
 
-    /// Returns a page's raw evaluated Typst `content` body, or `none` if no
-    /// matching page exists.
+    /// Returns a page's raw evaluated Typst `content` body without template
+    /// wrapping, or `none` if no matching page exists.
     ///
-    /// Page bodies are intentionally omitted from #link(<documents>)[`documents()`]
-    /// so listing pages are not invalidated when an unrelated page's prose
-    /// changes. Call `document.body(..)` inside `#context` when you actually
-    /// need a page's content (for example to compute word counts, extract
-    /// excerpts with #link(<plain-text>)[`plain-text()`], or transclude content).
-    ///
-    /// Supports four call forms, all requiring `#context`:
-    ///
-    /// - `document.body()`: the _current_ page's body.
-    /// - `document.body(dict)`: looks up the body for a #link(<documents>)[`documents()`]
-    ///   dictionary (via its `output` path). If `dict` already contains a `body`
-    ///   key, that value is returned directly (`content` or `none`), allowing
-    ///   per-entry overrides or opt-outs such as `(..doc, body: none)`.
-    /// - `document.body(path)`: looks up a page by its bundle output path
-    ///   (leading `/` optional, e.g. `"/blog/post/index.html"`), returning
-    ///   `none` if no page has that output.
-    /// - `doc.body()` (or `document.body(doc)` on an inline `document(..)[..]`):
-    ///   returns that inline page's body and registers the inline document for
-    ///   emission (matching `.url()` and `.source()`).
-    ///
-    /// Note that transcluding another routed page's body directly into HTML
-    /// content can produce duplicate `<label>` errors if that page defines
-    /// labels; prefer inspecting it (e.g. with #link(<plain-text>)[`plain-text()`])
-    /// when you only need derived text.
+    /// If a dictionary target already has a `body` key, that value (`content`
+    /// or `none`) is returned directly, which allows per-entry overrides such
+    /// as `(..doc, body: none)`. Transcluding another routed page's body
+    /// directly into HTML can cause duplicate `<label>` errors if that page
+    /// defines labels. Prefer inspecting it with
+    /// #link(<plain-text>)[`plain-text()`] when you only need derived text.
     ///
     /// ```example
     /// #context {
@@ -524,10 +479,7 @@ impl TwylaDocument {
         engine: &mut Engine,
         context: Tracked<Context>,
         span: Span,
-        /// Which page's body to retrieve: omitted (`none`) for the current
-        /// page, a `documents()` dictionary, a bundle output path (`str`), or
-        /// an inline `document(..)[..]` element (also passed implicitly by
-        /// `doc.body()`).
+        /// The target page. See #link(<document-methods>)[Document methods].
         #[default]
         target: Option<DocumentTarget>,
     ) -> SourceResult<Option<Content>> {
@@ -604,7 +556,7 @@ fn request_element(
     request(engine, styles, elem)
 }
 
-/// Target accepted by `document.body` and `document.location`.
+/// Target accepted by `document` methods (`url`, `source`, `loc`, `body`).
 #[derive(Debug, Clone)]
 pub enum DocumentTarget {
     Dict(Dict),
@@ -629,25 +581,30 @@ fn lookup_meta(
     context: Tracked<Context>,
     styles: StyleChain,
     span: Span,
-    this: Option<Content>,
-) -> SourceResult<Dict> {
-    Ok(match this {
-        // Instance: register a DocumentIntrospect in case this TwylaDocument
-        // element is never shown (e.g. `document(output: "foo.html")[].url()`)
-        // and then look up its resolved metadata row.
-        Some(content) => {
-            let elem = content.to_packed::<TwylaDocument>().unwrap();
-            let doc = request(engine, styles, elem)?;
-            engine.introspect(ResolvedDocumentIntrospect(doc))
-        }
-        // Static: the current page's metadata row.
+    target: Option<DocumentTarget>,
+) -> SourceResult<Option<Dict>> {
+    Ok(match target {
         None => {
             let location = context.location().at(span)?;
             let fallback_output = styles.get_cloned(TwylaCurrentDocument::output);
-            engine.introspect(DocumentAtIntrospect {
+            let meta = engine.introspect(DocumentAtIntrospect {
                 location,
                 fallback_output,
-            })
+            });
+            (!meta.is_empty()).then_some(meta)
+        }
+        Some(DocumentTarget::Dict(dict)) => {
+            let key = dictionary_output(&dict, span, "`output`")?;
+            engine.introspect(DocumentMetaIntrospect(key))
+        }
+        Some(DocumentTarget::Path(path)) => {
+            let key = path.trim_start_matches('/').to_string();
+            engine.introspect(DocumentMetaIntrospect(key))
+        }
+        Some(DocumentTarget::Elem(content)) => {
+            let doc = request_element(engine, styles, &content, span)?;
+            let meta = engine.introspect(ResolvedDocumentIntrospect(doc));
+            (!meta.is_empty()).then_some(meta)
         }
     })
 }
@@ -753,10 +710,10 @@ fn parent_dir(output: &str) -> &str {
 /// would signal that injection regressed.
 const DOC_PENDING: &str = "/__twyla-doc-pending__";
 
-/// Placeholder returned by `document.location()` when no current-page output is
+/// Placeholder returned by `document.loc()` when no current-page output is
 /// on the chain (the discarded metadata-harvest render or standalone doc
 /// examples). Distinct from every real page's [`document_location_for`] and
-/// from `here()`, so `selector(..).within(document.location())` compiles
+/// from `here()`, so `selector(..).within(document.loc())` compiles
 /// cleanly while matching nothing.
 fn pending_document_location() -> Location {
     Location::new(typst_utils::hash128(&"__twyla_doc_loc_pending__"))
@@ -856,7 +813,7 @@ impl Introspect for DocumentLocationIntrospect {
     fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
         SourceDiagnostic::warning(Span::detached(), "page location did not stabilize").with_hint(
             eco_format!(
-                "`document.location(\"/{}\")` resolves differently each pass",
+                "`document.loc(\"/{}\")` resolves differently each pass",
                 self.0.trim_start_matches('/')
             ),
         )
@@ -912,7 +869,7 @@ impl Introspect for DocumentLocationAtIntrospect {
 
     fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
         SourceDiagnostic::warning(Span::detached(), "this page's location did not stabilize")
-            .with_hint("`document.location()` for the current page resolves differently each pass")
+            .with_hint("`document.loc()` for the current page resolves differently each pass")
     }
 }
 
@@ -975,6 +932,33 @@ impl Introspect for DocumentBodyAtIntrospect {
     fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
         SourceDiagnostic::warning(Span::detached(), "this page's body did not stabilize")
             .with_hint("`document.body()` for the current page resolves differently each pass")
+    }
+}
+
+#[derive(Clone, PartialEq, Hash, Debug)]
+pub struct DocumentMetaIntrospect(pub String);
+
+impl Introspect for DocumentMetaIntrospect {
+    type Output = Option<Dict>;
+
+    fn introspect(
+        &self,
+        _engine: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        match introspector.value(document_meta_key(&self.0)) {
+            Some(Value::Dict(doc)) => Some(doc),
+            _ => None,
+        }
+    }
+
+    fn diagnose(&self, _history: &History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "page metadata did not stabilize").with_hint(
+            eco_format!(
+                "`document` metadata lookup for `/{}` resolves differently each pass",
+                self.0.trim_start_matches('/')
+            ),
+        )
     }
 }
 
