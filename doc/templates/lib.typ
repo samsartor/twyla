@@ -43,6 +43,7 @@
       html.elem("article", attrs: (class: "prose"), content-rules(body))
     })
     site-footer
+    asset.js("/templates/copy.js")
   })
 })
 

@@ -1,4 +1,4 @@
-#import "_journey.typ": project-example
+#import "_journey.typ": copy-code, project-example
 
 #let _blog-posts = (
   "content/rewriting-my-blog.typ": ```typ
@@ -62,24 +62,24 @@ Twyla is still in early development. Use for your personal blog, not your compan
 On x86_64 Linux, you can grab the latest static binary directly from the
 #link("https://github.com/samsartor/twyla/releases/tag/latest")[GitHub releases]:
 
-```sh
+#copy-code(```sh
 curl -fsSL https://github.com/samsartor/twyla/releases/download/latest/twyla-x86_64-unknown-linux-musl.tar.gz \
   | tar -xz -C ~/.local/bin
-```
+```)
 
 If you use #link("https://github.com/cargo-bins/cargo-binstall")[`cargo-binstall`],
 it will download the prebuilt binary when available and fall back to compiling
 from source on other platforms:
 
-```sh
+#copy-code(```sh
 cargo binstall --git https://github.com/samsartor/twyla twyla
-```
+```)
 
 Or compile Twyla directly from source with Cargo:
 
-```sh
+#copy-code(```sh
 cargo install --git https://github.com/samsartor/twyla --locked
-```
+```)
 
 = Getting Started
 <getting-started>

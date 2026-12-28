@@ -9,6 +9,38 @@
 
 #let _in-twyla = "twyla-version" in dictionary(sys)
 
+/// Render a fenced code block with a click-to-copy button on the web, falling
+/// back to a plain fenced code block under `typlite` (`README.md`).
+#let copy-code(code) = {
+  if _in-twyla {
+    let copy-icon = raw-html(
+      "<svg class=\"copy-icon copy-icon-copy\" viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"5.5\" y=\"5.5\" width=\"8\" height=\"8\" rx=\"1.5\"/><path d=\"M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5\"/></svg>"
+    )
+    let check-icon = raw-html(
+      "<svg class=\"copy-icon copy-icon-check\" viewBox=\"0 0 16 16\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3.25 8.5 6.5 11.75 12.75 4.75\"/></svg>"
+    )
+    html.div(class: "copy-code", {
+      code
+      html.div(class: "copy-code-actions", html.elem(
+        "button",
+        attrs: (
+          class: "copy-button",
+          type: "button",
+          "data-copy-button": "",
+          "aria-label": "Copy command",
+          title: "Copy to clipboard",
+        ),
+        {
+          copy-icon
+          check-icon
+        },
+      ))
+    })
+  } else {
+    code
+  }
+}
+
 // Infer a syntax-highlighting language tag from a filename extension.
 #let _lang-for(path) = {
   if path.ends-with(".typ") { "typ" }
