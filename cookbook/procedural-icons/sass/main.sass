@@ -1,0 +1,163 @@
+// Warm-paper studio stylesheet for Kestrel Compass Works.
+
+$paper: #faf6ef
+$card: #fffdf9
+$ink: #1f2421
+$muted: #5d645f
+$rule: #e2d8c7
+$teal: #0e7c7b
+$brass: #b5832d
+
+*
+  box-sizing: border-box
+
+html, body
+  margin: 0
+  background: $paper
+  color: $ink
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif
+  line-height: 1.55
+  font-size: 15.5px
+
+.studio-header
+  display: flex
+  align-items: center
+  gap: 0.9rem
+  max-width: 52rem
+  margin: 0 auto
+  padding: 1.15rem 1.5rem 0.95rem
+  border-bottom: 1px solid $rule
+
+.brand-mark
+  flex: none
+  display: flex
+  align-items: center
+  svg
+    display: block
+
+.brand-name
+  font-family: Georgia, "Times New Roman", serif
+  font-size: 1.25rem
+  font-weight: 700
+  letter-spacing: 0.01em
+
+.brand-tag
+  font-size: 0.82rem
+  color: $muted
+
+.studio-main
+  max-width: 52rem
+  margin: 0 auto
+  padding: 1.35rem 1.5rem 1.8rem
+
+  h1, h2
+    font-family: Georgia, "Times New Roman", serif
+    font-weight: 700
+    line-height: 1.25
+    margin: 0 0 0.6rem
+
+  h1
+    font-size: 1.55rem
+
+  h2
+    font-size: 1.15rem
+    margin-top: 1.7rem
+    padding-top: 1rem
+    border-top: 1px solid $rule
+
+  p
+    margin: 0 0 1rem
+    color: #353b37
+
+  code
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+    font-size: 0.87em
+    background: #efe7d8
+    padding: 0.12em 0.35em
+    border-radius: 4px
+
+.specimen-grid
+  display: grid
+  grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr))
+  gap: 0.85rem
+  margin: 1.1rem 0 0.4rem
+
+.specimen-card
+  background: $card
+  border: 1px solid $rule
+  border-radius: 10px
+  padding: 1rem 0.85rem 0.9rem
+  text-align: center
+  display: flex
+  flex-direction: column
+  align-items: center
+  gap: 0.35rem
+  box-shadow: 0 1px 3px rgba(31, 36, 33, 0.05)
+
+.specimen-glyph
+  display: flex
+  align-items: center
+  justify-content: center
+  padding: 0.25rem 0 0.15rem
+  svg
+    display: block
+
+.specimen-label
+  font-family: Georgia, "Times New Roman", serif
+  font-weight: 700
+  font-size: 0.96rem
+
+.specimen-meta
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+  font-size: 0.74rem
+  color: $muted
+
+.favicon-panel
+  display: flex
+  flex-wrap: wrap
+  align-items: center
+  gap: 1.25rem
+  background: $card
+  border: 1px solid $rule
+  border-left: 3px solid $teal
+  border-radius: 10px
+  padding: 1rem 1.15rem
+
+.favicon-sizes
+  display: flex
+  align-items: flex-end
+  gap: 1rem
+  padding: 0.45rem 0.75rem
+  background: #f2ebe0
+  border-radius: 8px
+
+.favicon-sample
+  display: flex
+  flex-direction: column
+  align-items: center
+  gap: 0.35rem
+  img
+    display: block
+    border-radius: 4px
+  span
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+    font-size: 0.7rem
+    color: $muted
+
+.favicon-copy
+  flex: 1 1 16rem
+  strong
+    display: block
+    font-size: 0.96rem
+    margin-bottom: 0.25rem
+  p
+    margin: 0
+    font-size: 0.88rem
+
+.studio-footer
+  max-width: 52rem
+  margin: 0 auto
+  padding: 0.85rem 1.5rem 1.4rem
+  border-top: 1px solid $rule
+  font-size: 0.8rem
+  color: $muted

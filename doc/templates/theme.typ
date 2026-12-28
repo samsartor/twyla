@@ -70,6 +70,7 @@ try {
   html.a(class: "site-brand", href: "/")[Twyla]
   html.elem("nav", attrs: (class: "site-nav"), {
     nav-link("/", "Guide")
+    nav-link("/cookbook/", "Cookbook")
     nav-link("/reference/", "Reference")
     nav-link("https://github.com/samsartor/twyla", "GitHub", target: "_blank")
     html.elem(
@@ -116,6 +117,7 @@ try {
     ])
     html.div(class: "hero-actions", {
       html.a(class: "hero-button", href: "#getting-started", [Start with one file])
+      html.a(class: "hero-button hero-button-secondary", href: "/cookbook/", [Cookbook of examples →])
       html.a(class: "hero-link", href: "/reference/", [Explore the API →])
     })
   })

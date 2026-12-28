@@ -1,0 +1,265 @@
+// Clean observatory dashboard styling for light and dark schemes.
+
+:root
+	color-scheme: light dark
+	--bg:          light-dark(#f6f7f9, #12161b)
+	--surface:     light-dark(#ffffff, #1a2027)
+	--panel:       light-dark(#eef1f5, #232b34)
+	--fg:          light-dark(#17202a, #edf2f7)
+	--muted:       light-dark(#5b6876, #96a3b1)
+	--border:      light-dark(#dce2ea, #2d3743)
+	--accent:      light-dark(#0f766e, #2dd4bf)
+	--accent-soft: light-dark(#e6f5f3, #133230)
+	--sans:        -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif
+	--mono:        ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
+
+*
+	box-sizing: border-box
+
+html, body
+	margin: 0
+	background: var(--bg)
+	color: var(--fg)
+	font-family: var(--sans)
+	line-height: 1.45
+	-webkit-font-smoothing: antialiased
+
+.dashboard
+	max-width: 52rem
+	margin: 0 auto
+	padding: 1.2rem 1.25rem 1.75rem
+
+.dash-header
+	display: flex
+	flex-wrap: wrap
+	align-items: flex-end
+	justify-content: space-between
+	gap: 0.65rem 1rem
+	margin-bottom: 0.95rem
+
+	p
+		margin: 0
+
+	h1
+		font-size: clamp(1.3rem, 2.7vw, 1.75rem)
+		letter-spacing: -0.025em
+		line-height: 1.15
+		margin: 0.25rem 0 0
+
+.eyebrow
+	display: inline-block
+	font-family: var(--mono)
+	font-size: 0.7rem
+	font-weight: 600
+	letter-spacing: 0.08em
+	text-transform: uppercase
+	color: var(--accent)
+
+.data-pill
+	font-family: var(--mono)
+	font-size: 0.72rem
+	color: var(--muted)
+	background: var(--surface)
+	border: 1px solid var(--border)
+	border-radius: 999px
+	padding: 0.22rem 0.65rem
+
+// ── Static SSR KPI summary row ────────────────────────────────────────────────
+
+.kpi-grid
+	display: grid
+	grid-template-columns: repeat(3, minmax(0, 1fr))
+	gap: 0.7rem
+	margin-bottom: 0.95rem
+
+.kpi-card
+	display: flex
+	flex-direction: column
+	gap: 0.15rem
+	background: var(--surface)
+	border: 1px solid var(--border)
+	border-radius: 0.75rem
+	padding: 0.7rem 0.85rem
+
+.kpi-label
+	font-size: 0.73rem
+	font-weight: 600
+	text-transform: uppercase
+	letter-spacing: 0.05em
+	color: var(--muted)
+
+.kpi-value
+	font-size: 1.15rem
+	letter-spacing: -0.02em
+	font-variant-numeric: tabular-nums
+
+.kpi-detail
+	font-size: 0.76rem
+	color: var(--muted)
+
+// ── Interactive SVG chart card ────────────────────────────────────────────────
+
+.chart-shell
+	background: var(--surface)
+	border: 1px solid var(--border)
+	border-radius: 0.85rem
+	padding: 0.85rem 0.95rem 0.75rem
+
+.chart-toolbar
+	display: flex
+	flex-wrap: wrap
+	align-items: center
+	justify-content: space-between
+	gap: 0.5rem
+	margin-bottom: 0.65rem
+
+.control-group
+	display: flex
+	flex-wrap: wrap
+	gap: 0.3rem
+
+.metric-btn, .season-pill
+	appearance: none
+	border: 1px solid var(--border)
+	background: var(--panel)
+	color: var(--fg)
+	font-size: 0.76rem
+	font-weight: 600
+	padding: 0.3rem 0.62rem
+	border-radius: 0.45rem
+	cursor: pointer
+	transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease
+
+	&:hover
+		border-color: var(--accent)
+
+	&.is-active
+		background: var(--accent)
+		border-color: var(--accent)
+		color: #ffffff
+
+.season-pill
+	border-radius: 999px
+	font-size: 0.73rem
+	padding: 0.24rem 0.6rem
+
+.chart-meta
+	display: flex
+	flex-wrap: wrap
+	justify-content: space-between
+	align-items: center
+	gap: 0.4rem
+	font-size: 0.78rem
+	color: var(--muted)
+	margin-bottom: 0.35rem
+
+	strong
+		font-family: var(--mono)
+		font-variant-numeric: tabular-nums
+		color: var(--fg)
+
+.chart-stage
+	position: relative
+	width: 100%
+
+.chart-svg
+	display: block
+	width: 100%
+	height: auto
+	overflow: visible
+
+.grid-line
+	stroke: var(--border)
+	stroke-width: 1
+
+.axis-line
+	stroke: var(--muted)
+	stroke-opacity: 0.45
+	stroke-width: 1.2
+
+.axis-label
+	fill: var(--muted)
+	font-family: var(--mono)
+	font-size: 11px
+
+.bar-group
+	outline: none
+
+	&.is-match
+		cursor: pointer
+
+		.bar-rect
+			opacity: 0.86
+			transition: opacity 0.15s ease
+
+		&:hover .bar-rect, &:focus-visible .bar-rect
+			opacity: 1
+			stroke: var(--fg)
+			stroke-width: 1.5
+
+	&.is-muted .bar-rect
+		opacity: 0.16
+
+.trend-line
+	stroke-width: 2
+	stroke-opacity: 0.35
+	pointer-events: none
+
+.trend-dot
+	stroke: var(--surface)
+	stroke-width: 1.5
+	pointer-events: none
+
+.mean-line
+	stroke: var(--fg)
+	stroke-opacity: 0.65
+	stroke-width: 1.4
+	stroke-dasharray: 5 4
+	pointer-events: none
+
+.mean-badge-bg
+	fill: var(--fg)
+	opacity: 0.88
+	pointer-events: none
+
+.mean-badge-text
+	fill: var(--surface)
+	font-family: var(--mono)
+	font-size: 10px
+	font-weight: 600
+	pointer-events: none
+
+.chart-tooltip
+	position: absolute
+	transform: translate(-50%, -100%)
+	pointer-events: none
+	z-index: 5
+	min-width: 9.5rem
+	padding: 0.45rem 0.65rem
+	border-radius: 0.55rem
+	background: var(--fg)
+	color: var(--surface)
+	box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22)
+	font-size: 0.74rem
+	white-space: nowrap
+
+.tooltip-head
+	opacity: 0.75
+	font-size: 0.68rem
+	text-transform: uppercase
+	letter-spacing: 0.04em
+
+.tooltip-value
+	font-family: var(--mono)
+	font-size: 0.92rem
+	font-weight: 700
+	margin: 0.08rem 0
+
+.tooltip-delta
+	font-family: var(--mono)
+	font-size: 0.68rem
+	opacity: 0.85
+
+@media (max-width: 640px)
+	.kpi-grid
+		grid-template-columns: 1fr

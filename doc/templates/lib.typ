@@ -6,6 +6,7 @@
 
 #import "theme.typ": *
 #import "components.typ": *
+#import "cookbook.typ": *
 #import "boxdraw.typ": boxdraw
 
 #let note = frame("Note", blue)
@@ -45,9 +46,24 @@
   })
 })
 
+// Full-viewport shell for individual cookbook example pages: fixed header,
+// narrow left sidebar, compact top description panel, and a lower-right editor
+// workbench that fills the remaining viewport with no outer page scroll.
+#let cookbook-app-shell(body, title: none, description: none, sidebar: none) = html.elem("html", attrs: (lang: "en"), {
+  site-head(title: title, description: description)
+  html.elem("body", attrs: (class: "cookbook-app-body"), {
+    site-header
+    html.elem("main", attrs: (class: "cookbook-app"), {
+      html.elem("aside", attrs: (class: "toc cookbook-sidebar"), sidebar)
+      html.elem("article", attrs: (class: "prose cookbook-main"), content-rules(body))
+    })
+  })
+})
+
 // Automatic template: wraps every page, adding the shared sidebar, heading
-// source link, and pager on `kind: "reference"` pages.
-#let template(body, kind: none, title: none, description: none, output: none, source: none) = {
+// source link, and pager on `kind: "reference"` pages, and the full-viewport
+// workbench shell on individual `kind: "cookbook"` example pages.
+#let template(body, kind: none, title: none, description: none, output: none, source: none, extra: (:)) = {
   if kind == "reference" {
     page-shell(
       title: title,
@@ -59,6 +75,37 @@
         reference-pager(output)
       },
     )
+  } else if kind == "cookbook" {
+    let cookbook-dir = extra.at("dir", default: none)
+    if cookbook-dir != none {
+      cookbook-app-shell(
+        title: title,
+        description: description,
+        sidebar: cookbook-sidebar(output),
+        {
+          show heading.where(level: 1): it => cookbook-page-heading(
+            it,
+            source: source,
+            cookbook-dir: cookbook-dir,
+          )
+          body
+        },
+      )
+    } else {
+      page-shell(
+        title: title,
+        description: description,
+        sidebar: cookbook-sidebar(output),
+        {
+          show heading.where(level: 1): it => cookbook-page-heading(
+            it,
+            source: source,
+            cookbook-dir: none,
+          )
+          body
+        },
+      )
+    }
   } else {
     page-shell(title: title, description: description, body)
   }
