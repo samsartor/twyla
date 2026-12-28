@@ -20,6 +20,7 @@ use typst::diag::SourceDiagnostic;
 use typst::syntax::{Span, SyntaxKind};
 use url::Url;
 
+use twyla_asset_feed::FeedFormat;
 use twyla_core::project::build_document_url;
 use twyla_html::{Element, Node, parse_html};
 
@@ -145,6 +146,241 @@ pub fn lint_page(page: &Page, span: impl FnOnce() -> Span) -> Vec<SourceDiagnost
             }
         })
         .collect()
+}
+
+/// Lightweight metadata captured for each feed built during the converged pass,
+/// consumed by [`lint_feed`].
+#[derive(Debug, Clone)]
+pub struct FeedLintInfo {
+    pub feed_span: Span,
+    pub output_path: String,
+    pub format: FeedFormat,
+    /// True when an Atom 1.0 feed has no feed-level `author` and either has no
+    /// entries or at least one entry without an `author`/`authors` field.
+    pub missing_atom_author: bool,
+    pub entries: Vec<FeedEntryLintInfo>,
+}
+
+/// Per-entry metadata captured for feed linting.
+#[derive(Debug, Clone)]
+pub struct FeedEntryLintInfo {
+    pub title_or_id: String,
+    pub entry_url: Option<String>,
+    pub html: Option<String>,
+    /// Non-detached span if the entry's compiled HTML had a user-authored
+    /// `<html>` or `<body>` element (usually pointing into `template(..)`).
+    pub wrapper_span: Option<Span>,
+}
+
+/// Run feed-specific lints over a built feed, returning warnings.
+///
+/// Lints:
+/// - `feed-missing-base-url`: warns once when `--base-url` is unset.
+/// - `feed-html-wrapper`: warns when an entry contains full-page HTML wrapper
+///   or chrome elements (`<html>`, `<head>`, `<body>`, `<nav>`, `<footer>`).
+/// - `feed-relative-url`: when `--base-url` is set, warns on relative entry
+///   URLs or relative `href`/`src` attributes in entry HTML.
+pub fn lint_feed(feed: &FeedLintInfo, base_url: Option<&str>) -> Vec<SourceDiagnostic> {
+    let mut warnings = Vec::new();
+    let out = feed.output_path.trim_start_matches('/');
+
+    if base_url.is_none() {
+        warnings.push(
+            SourceDiagnostic::warning(
+                feed.feed_span,
+                eco_format!(
+                    "`/{out}`: {} feed built without `--base-url`, so feed and entry URLs are root-relative [feed-missing-base-url]",
+                    feed.format.as_str()
+                ),
+            )
+            .with_hint(
+                "pass `--base-url https://example.com` (or set `TWYLA_BASE_URL`) so feed readers receive valid absolute URLs",
+            ),
+        );
+    }
+
+    if feed.missing_atom_author {
+        warnings.push(
+            SourceDiagnostic::warning(
+                feed.feed_span,
+                eco_format!(
+                    "`/{out}`: Atom feed has no feed-level `author` and not every entry supplies one; using fallback `<author>` [feed-missing-author]"
+                ),
+            )
+            .with_hint(
+                "Atom 1.0 requires a feed-level `<author>` unless every entry sets one; \
+                 pass `author: \"Your Name\"` on `asset.feed(..)` (or set `author` on every entry)",
+            ),
+        );
+    }
+
+    for entry in &feed.entries {
+        let dom = entry.html.as_deref().map(parse_html);
+        let elements = dom.as_ref().map(collect_elements).unwrap_or_default();
+
+        // 1. `feed-html-wrapper`: full-page wrapper or site chrome inside feed entry.
+        // Note: `twyla_html::parse_html` parses a full HTML5 document and always
+        // synthesizes `<html>`/`<head>`/`<body>` around fragments, so those tags
+        // are checked against `wrapper_span` (Typst-authored `<html>`/`<body>`)
+        // and the raw HTML text (for `raw-html` or pre-rendered HTML strings),
+        // while `<nav>`/`<footer>` are checked on the parsed DOM.
+        let raw_wrapper_tag = entry.html.as_deref().and_then(find_raw_wrapper_tag);
+        let chrome_tag = elements.iter().find_map(|el| {
+            let name = el.name.as_str();
+            if name.eq_ignore_ascii_case("nav") || name.eq_ignore_ascii_case("footer") {
+                Some(name)
+            } else {
+                None
+            }
+        });
+        let wrapper_tag = raw_wrapper_tag.or(chrome_tag);
+        if entry.wrapper_span.is_some() || wrapper_tag.is_some() {
+            let span = entry.wrapper_span.unwrap_or(feed.feed_span);
+            let detail = match wrapper_tag {
+                Some(tag) => format!("full-page HTML wrapper/chrome (`<{tag}>`)"),
+                None => "full-page `<html>`/`<body>` wrapper".to_string(),
+            };
+            warnings.push(
+                SourceDiagnostic::warning(
+                    span,
+                    eco_format!(
+                        "`/{out}`: entry `{}` rendered {detail} [feed-html-wrapper]",
+                        entry.title_or_id,
+                    ),
+                )
+                .with_hint(
+                    "branch on the `feed` argument in `template(body, .., feed: none)` — \
+                     e.g. `if feed != none { return body }` for full-content feeds, or \
+                     `if feed != none { return none }` for summary-only feeds",
+                ),
+            );
+        }
+
+        // 2. `feed-relative-url`: only meaningful once `--base-url` is configured.
+        if base_url.is_some() {
+            if let Some(url) = entry.entry_url.as_deref().map(str::trim)
+                && !url.is_empty()
+                && !has_uri_scheme(url)
+            {
+                warnings.push(
+                    SourceDiagnostic::warning(
+                        feed.feed_span,
+                        eco_format!(
+                            "`/{out}`: entry `{}` has relative URL `{url}` [feed-relative-url]",
+                            entry.title_or_id,
+                        ),
+                    )
+                    .with_hint(
+                        "feed readers do not reliably resolve relative URLs; use absolute URLs \
+                         with a scheme such as `https://`",
+                    ),
+                );
+            }
+
+            for el in &elements {
+                let attr_name = if el.name.eq_ignore_ascii_case("a") {
+                    "href"
+                } else if el.name.eq_ignore_ascii_case("img")
+                    || el.name.eq_ignore_ascii_case("video")
+                    || el.name.eq_ignore_ascii_case("audio")
+                    || el.name.eq_ignore_ascii_case("source")
+                {
+                    "src"
+                } else {
+                    continue;
+                };
+                if let Some(raw) = el.attrs.get(attr_name) {
+                    let val = raw.trim();
+                    if is_relative_html_url(val) {
+                        warnings.push(
+                            SourceDiagnostic::warning(
+                                feed.feed_span,
+                                eco_format!(
+                                    "`/{out}`: entry `{}` contains relative `{attr_name}` URL `{val}` [feed-relative-url]",
+                                    entry.title_or_id,
+                                ),
+                            )
+                            .with_hint(
+                                "feed readers do not reliably resolve relative URLs; use absolute \
+                                 URLs (or `#link(<label>)` / `#image(..)` which Twyla resolves \
+                                 against `--base-url`)",
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    warnings
+}
+
+/// Scan raw HTML for an explicit `<html>`, `<head>`, or `<body>` start tag
+/// (avoiding false positives from `html5ever` synthesizing them around
+/// fragments, and avoiding prefix collisions like `<header>`).
+fn find_raw_wrapper_tag(html: &str) -> Option<&'static str> {
+    let bytes = html.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rest = &bytes[i + 1..];
+            for tag in ["html", "head", "body"] {
+                let tag_bytes = tag.as_bytes();
+                if rest.len() > tag_bytes.len()
+                    && rest[..tag_bytes.len()].eq_ignore_ascii_case(tag_bytes)
+                    && matches!(
+                        rest[tag_bytes.len()],
+                        b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r'
+                    )
+                {
+                    return Some(tag);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn collect_elements(node: &Node) -> Vec<&Element> {
+    fn walk<'n>(node: &'n Node, out: &mut Vec<&'n Element>) {
+        let children = match node {
+            Node::Document(children) => children,
+            Node::Element(el) => {
+                out.push(el);
+                &el.children
+            }
+            _ => return,
+        };
+        for child in children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(node, &mut out);
+    out
+}
+
+/// Whether `url` starts with an RFC 3986 URI scheme (`scheme:`).
+fn has_uri_scheme(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// Whether an HTML `href`/`src` attribute value is a relative URL (empty and
+/// fragment-only `#anchor` values are allowed).
+fn is_relative_html_url(url: &str) -> bool {
+    if url.is_empty() || url.starts_with('#') {
+        return false;
+    }
+    !has_uri_scheme(url)
 }
 
 /// Where to point diagnostics about a page: an inline document's own
@@ -534,5 +770,103 @@ mod tests {
         assert_eq!(parse_refresh("now; url=/x"), None);
         assert_eq!(parse_refresh("0x; url=/x"), None);
         assert_eq!(parse_refresh(""), None);
+    }
+
+    #[test]
+    fn feed_lint_missing_base_url() {
+        let info = FeedLintInfo {
+            feed_span: Span::detached(),
+            output_path: "atom.xml".into(),
+            format: FeedFormat::Atom,
+            missing_atom_author: false,
+            entries: vec![],
+        };
+        let without = lint_feed(&info, None);
+        assert_eq!(without.len(), 1);
+        assert!(without[0].message.contains("[feed-missing-base-url]"));
+        assert!(lint_feed(&info, Some("https://example.com")).is_empty());
+    }
+
+    #[test]
+    fn feed_lint_missing_atom_author() {
+        let info = FeedLintInfo {
+            feed_span: Span::detached(),
+            output_path: "atom.xml".into(),
+            format: FeedFormat::Atom,
+            missing_atom_author: true,
+            entries: vec![],
+        };
+        let found = lint_feed(&info, Some("https://example.com"));
+        assert_eq!(found.len(), 1);
+        assert!(found[0].message.contains("[feed-missing-author]"));
+    }
+
+    #[test]
+    fn feed_lint_html_wrapper_catches_chrome_and_wrapper_span() {
+        let info = FeedLintInfo {
+            feed_span: Span::detached(),
+            output_path: "atom.xml".into(),
+            format: FeedFormat::Atom,
+            missing_atom_author: false,
+            entries: vec![
+                FeedEntryLintInfo {
+                    title_or_id: "Nav Post".into(),
+                    entry_url: Some("https://example.com/nav/".into()),
+                    html: Some("<nav><a href=\"https://example.com/\">Home</a></nav><p>Hi</p>".into()),
+                    wrapper_span: None,
+                },
+                FeedEntryLintInfo {
+                    title_or_id: "Clean Post".into(),
+                    entry_url: Some("https://example.com/clean/".into()),
+                    html: Some("<p>Just prose</p>".into()),
+                    wrapper_span: None,
+                },
+            ],
+        };
+        let found = lint_feed(&info, Some("https://example.com"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("[feed-html-wrapper]"));
+        assert!(found[0].message.contains("Nav Post"));
+        assert!(found[0].hints.iter().any(|h| h.v.contains("if feed != none")));
+    }
+
+    #[test]
+    fn feed_lint_relative_url_flags_relative_and_allows_absolute_and_fragments() {
+        let info = FeedLintInfo {
+            feed_span: Span::detached(),
+            output_path: "rss.xml".into(),
+            format: FeedFormat::Rss,
+            missing_atom_author: false,
+            entries: vec![FeedEntryLintInfo {
+                title_or_id: "Post".into(),
+                entry_url: Some("/blog/post/".into()),
+                html: Some(
+                    concat!(
+                        "<p>",
+                        "<a href=\"https://example.com/ok/\">abs</a>",
+                        "<a href=\"mailto:a@b.com\">mail</a>",
+                        "<a href=\"#fn-1\">frag</a>",
+                        "<a href=\"/about/\">rel-a</a>",
+                        "<img src=\"/img/pic.png\">",
+                        "<img src=\"data:image/png;base64,AAAA\">",
+                        "<video src=\"//cdn.example.com/v.mp4\"></video>",
+                        "</p>",
+                    )
+                    .into(),
+                ),
+                wrapper_span: None,
+            }],
+        };
+        let found = lint_feed(&info, Some("https://example.com"));
+        let msgs: Vec<String> = found.iter().map(|d| d.message.to_string()).collect();
+        assert_eq!(msgs.len(), 4, "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("/blog/post/")));
+        assert!(msgs.iter().any(|m| m.contains("/about/")));
+        assert!(msgs.iter().any(|m| m.contains("/img/pic.png")));
+        assert!(msgs.iter().any(|m| m.contains("//cdn.example.com/v.mp4")));
+        // Suppressed when base_url is None (only feed-missing-base-url fires).
+        let no_base = lint_feed(&info, None);
+        assert_eq!(no_base.len(), 1);
+        assert!(no_base[0].message.contains("[feed-missing-base-url]"));
     }
 }

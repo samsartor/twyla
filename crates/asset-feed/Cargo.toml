@@ -1,0 +1,14 @@
+[package]
+name = "twyla-asset-feed"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ecow.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+twyla-core.workspace = true
+typst-library.workspace = true
+typst-syntax.workspace = true
+typst-utils.workspace = true

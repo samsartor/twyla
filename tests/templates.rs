@@ -89,6 +89,7 @@ fn template_receives_all_document_properties_as_kwargs_without_context() {
   extra: "SENTINEL",
   redirect: none,
   redirect-status: 302,
+  feed: "SENTINEL",
   ..rest,
 ) = {
   let tag = if kind == "root" { "ROOT" }
@@ -118,6 +119,7 @@ fn template_receives_all_document_properties_as_kwargs_without_context() {
           + "|" + repr(type(extra)) + ":" + extra.at("badge", default: "none")
           + "|" + if redirect == none { "none" } else { redirect }
           + "|" + str(redirect-status)
+          + "|" + repr(feed)
           + "|rest=" + str(rest.named().len()),
       )
       context {
@@ -165,7 +167,7 @@ fn template_receives_all_document_properties_as_kwargs_without_context() {
     assert!(home.contains("<title>Home</title>"), "{home}");
     assert!(
         home.contains(
-            "ROOT|root|/index.html|https://example.com/|/content/main.typ|nodate|nodesc|false|dictionary:none|none|302|rest=0"
+            "ROOT|root|/index.html|https://example.com/|/content/main.typ|nodate|nodesc|false|dictionary:none|none|302|none|rest=0"
         ),
         "{home}"
     );
@@ -176,7 +178,7 @@ fn template_receives_all_document_properties_as_kwargs_without_context() {
     assert!(dir.contains("<title>Blog</title>"), "{dir}");
     assert!(
         dir.contains(
-            "DIR|dir|/blog/index.html|https://example.com/blog/|/content/blog/main.typ|nodate|nodesc|false|dictionary:none|none|302|rest=0"
+            "DIR|dir|/blog/index.html|https://example.com/blog/|/content/blog/main.typ|nodate|nodesc|false|dictionary:none|none|302|none|rest=0"
         ),
         "{dir}"
     );
@@ -185,7 +187,7 @@ fn template_receives_all_document_properties_as_kwargs_without_context() {
     assert!(about.contains("<title>About</title>"), "{about}");
     assert!(
         about.contains(
-            "PAGE|page|/about/index.html|https://example.com/about/|/content/about.typ|nodate|nodesc|false|dictionary:none|none|302|rest=0"
+            "PAGE|page|/about/index.html|https://example.com/about/|/content/about.typ|nodate|nodesc|false|dictionary:none|none|302|none|rest=0"
         ),
         "{about}"
     );
@@ -194,7 +196,7 @@ fn template_receives_all_document_properties_as_kwargs_without_context() {
     assert!(post.contains("<title>Hello</title>"), "{post}");
     assert!(
         post.contains(
-            "POST|post|/blog/hello/index.html|https://example.com/blog/hello/|/content/blog/hello.typ|2026-04-12|A short summary|true|dictionary:featured|/elsewhere/|301|rest=0"
+            "POST|post|/blog/hello/index.html|https://example.com/blog/hello/|/content/blog/hello.typ|2026-04-12|A short summary|true|dictionary:featured|/elsewhere/|301|none|rest=0"
         ),
         "{post}"
     );
@@ -259,7 +261,7 @@ fn template_without_sink_receives_only_declared_params_and_supports_with_and_sin
     let html = page(&outputs, "index.html");
     assert!(
         html.contains("class=\"root\"")
-            && html.contains("Hello | /index.html | 11 | Body text"),
+            && html.contains("Hello | /index.html | 12 | Body text"),
         "{html}"
     );
 

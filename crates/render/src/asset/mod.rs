@@ -52,8 +52,8 @@ macro_rules! asset_methods {
             ///   href: asset.sass("/sass/main.sass").url(),
             /// )
             /// ```
-            #[func(contextual)]
-            fn url(
+            #[func(contextual, name = "url")]
+            fn get_url(
                 engine: &mut ::typst_library::engine::Engine,
                 context: ::comemo::Tracked<::typst_library::foundations::Context>,
                 this: ::typst_library::foundations::Content,
@@ -88,8 +88,8 @@ macro_rules! asset_methods {
             /// // Inline compiled CSS into a <style> tag without emitting a .css file:
             /// #context html.style(asset.sass("/sass/main.sass").read())
             /// ```
-            #[func(contextual)]
-            fn read(
+            #[func(contextual, name = "read")]
+            fn get_read(
                 engine: &mut ::typst_library::engine::Engine,
                 context: ::comemo::Tracked<::typst_library::foundations::Context>,
                 this: ::typst_library::foundations::Content,
@@ -109,6 +109,7 @@ macro_rules! asset_methods {
         }
     };
 }
+pub(crate) mod feed;
 pub(crate) mod file;
 pub(crate) mod image;
 pub(crate) mod js;
@@ -136,6 +137,7 @@ use typst_library::loading::{Encoding, Readable};
 use typst_library::text::TextElem;
 use typst_utils::hash128;
 
+pub use twyla_asset_feed::{FeedFormat, FeedMeta, FeedSpec};
 pub use twyla_asset_image::ImageSpec;
 pub use twyla_asset_js::JsSpec;
 pub use twyla_asset_sass::SassSpec;
@@ -170,6 +172,7 @@ pub enum AssetSpec {
     Image(ImageSpec),
     Typst(TypstSpec),
     Js(JsSpec),
+    Feed(FeedSpec),
 }
 
 impl AssetSpec {
@@ -184,16 +187,18 @@ impl AssetSpec {
             Self::Image(_) => "asset.image",
             Self::Typst(_) => "asset.typst",
             Self::Js(_) => "asset.js",
+            Self::Feed(_) => "asset.feed",
         }
     }
 
     /// Whether this spec's [serialized form](serde::Serialize) means the
     /// same thing in every process, so a cache entry written for it can be
-    /// loaded back by a later run. Only inline `asset.typst` content isn't:
-    /// it serializes as a process-local placeholder.
+    /// loaded back by a later run. Only inline `asset.typst` content and
+    /// `asset.feed` aren't: they serialize as process-local placeholders.
     pub fn is_stable(&self) -> bool {
         match self {
             AssetSpec::Typst(spec) => spec.is_stable(),
+            AssetSpec::Feed(spec) => spec.is_stable(),
             _ => true,
         }
     }
@@ -225,6 +230,7 @@ impl AssetSpec {
                 typst_doc::TypstInput::Content(_) => format!("typst <content> {format:?}"),
             },
             AssetSpec::Js(JsSpec { entry, .. }) => format!("js {}", entry.vpath().get_with_slash()),
+            AssetSpec::Feed(spec) => format!("feed {}", spec.meta.format.as_str()),
         }
     }
 }
@@ -442,6 +448,20 @@ pub(crate) fn show_asset(
                 .with_body(Some(TextElem::packed(css)))
                 .pack()
         }
+        AssetSpec::Feed(spec) => {
+            let title = spec
+                .meta
+                .title
+                .as_ref()
+                .map(|c| c.plain_text())
+                .filter(|t| !t.is_empty());
+            HtmlElem::new(tag::link)
+                .with_attr(attr::rel, "alternate")
+                .with_attr(attr::r#type, spec.meta.format.mime_type())
+                .with_optional_attr(attr::title, title)
+                .with_attr(attr::href, url)
+                .pack()
+        }
         AssetSpec::File(_) | AssetSpec::Raw(_) | AssetSpec::Typst(_) => Content::empty(),
     };
     Ok(html.spanned(span))
@@ -608,6 +628,7 @@ pub(crate) fn module() -> Module {
     scope.define_elem::<sass::SassAsset>();
     scope.define_elem::<typst_doc::TypstAsset>();
     scope.define_elem::<js::JsAsset>();
+    scope.define_elem::<feed::FeedAsset>();
     Module::new("asset", scope)
 }
 
