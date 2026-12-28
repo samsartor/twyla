@@ -1,4 +1,6 @@
-<h1>Twyla</h1>
+<P align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="doc/readme-teaser-dark.svg" /><source media="(prefers-color-scheme: light)" srcset="doc/readme-teaser-light.svg" /><img alt="Twyla — Everything is Typst." src="doc/readme-teaser-light.svg" width="100%" /></picture></P>
+
+<P align="center"><a href="https://github.com/samsartor/twyla/actions/workflows/rolling.yml"><img alt="Build status" src="https://img.shields.io/github/actions/workflow/status/samsartor/twyla/rolling.yml?branch=main&amp;label=build&amp;labelColor=0e1111" /></a> <a href="https://twyla.dev"><img alt="Documentation" src="https://img.shields.io/badge/docs-twyla.dev-167d81?labelColor=0e1111" /></a></P>
 
 Twyla is a static site generator (SSG) similar to [Hugo](https://gohugo.io/) or [Zola](https://www.getzola.org), but built entirely around the [Typst](https://typst.app) typesetting and scripting language.
 

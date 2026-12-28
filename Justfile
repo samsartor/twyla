@@ -1,4 +1,6 @@
 doc2readme:
+    typst compile --root doc --input theme=light doc/readme-teaser.typ doc/readme-teaser-light.svg
+    typst compile --root doc --input theme=dark doc/readme-teaser.typ doc/readme-teaser-dark.svg
     typlite doc/readme.typ README.md
 
 doc2pdf:
